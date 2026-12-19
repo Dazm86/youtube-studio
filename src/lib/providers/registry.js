@@ -19,6 +19,13 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { extractKeywords } from "./textUtils.js";
 import { pickMayaPose } from "../rendering/index.js";
+import {
+  synthesizeKokoro,
+  checkKokoroAvailable,
+  looksLikeKokoroVoice,
+  KOKORO_CALM_VOICE,
+  KOKORO_ENERGETIC_VOICE,
+} from "./kokoro.js";
 
 const GROQ_TEXT_MODEL = "openai/gpt-oss-120b";
 const OPENAI_TEXT_MODEL = "gpt-4o-mini";
@@ -278,6 +285,25 @@ async function msedgeTts({ text, voice }) {
   return { buffer: Buffer.concat(chunks), mimeType: "audio/mpeg" };
 }
 
+// ۲۰۲۶-۱۲-۱۹ — Kokoro (موتورِ پیش‌فرضِ صدا، محلی و بدونِ کلید). جزئیات و
+// محدودیت‌ها (فقط انگلیسی، رمِ زیاد، غیرفعال روی Render) تو providers/kokoro.js.
+// مثلِ msedgeTts: voice فقط وقتی استفاده می‌شه که واقعاً اسمِ صدایِ Kokoro
+// باشه؛ اسمِ صدایِ provider دیگه (مثلاً Edge) نادیده گرفته می‌شه و صدا بر
+// اساسِ حال‌وهوایِ متن انتخاب می‌شه — همون امتیازدهیِ pickMayaPose.
+function pickKokoroVoiceByMood(text) {
+  try {
+    return CALM_TTS_MOODS.has(pickMayaPose()(text)) ? KOKORO_CALM_VOICE : KOKORO_ENERGETIC_VOICE;
+  } catch {
+    // pickMayaPose هنوز لود نشده (import ی تنبل) — صدایِ آروم امن‌ترین پیش‌فرضه
+    return KOKORO_CALM_VOICE;
+  }
+}
+
+async function kokoroTts({ text, voice }) {
+  const resolvedVoice = looksLikeKokoroVoice(voice) ? voice : pickKokoroVoiceByMood(text);
+  return synthesizeKokoro({ text, voice: resolvedVoice });
+}
+
 async function openaiTts({ apiKey, text, voice }) {
   const res = await fetch("https://api.openai.com/v1/audio/speech", {
     method: "POST",
@@ -409,6 +435,16 @@ export const REGISTRY = {
     capabilities: ["audio"],
     noKeyNeeded: true,
     adapters: { audio: msedgeTts },
+  },
+  // `check` (اختیاری، فقط برایِ noKeyNeeded) — به‌جایِ پیامِ ثابتِ «همیشه در
+  // دسترسه» که برایِ Kokoro دروغ می‌شد (پکیج ممکنه نصب نباشه یا روی Render
+  // غیرفعال باشه). providers/[id]/check/route.js اگه باشه صداش می‌زنه.
+  kokoro: {
+    label: "Kokoro (رایگان، محلی، بدون کلید)",
+    capabilities: ["audio"],
+    noKeyNeeded: true,
+    check: checkKokoroAvailable,
+    adapters: { audio: kokoroTts },
   },
 };
 

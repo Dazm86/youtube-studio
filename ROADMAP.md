@@ -44,6 +44,19 @@ a fix that assumes they don't exist:
   deliberately avoids depending on SSML timestamps for exactly this
   reason, and is arguably better than a timestamp-driven approach anyway
   since it reacts to the actual audio rather than a guess.
+- **Kokoro (the default "audio" provider since 2026-12-19) is English-only
+  and RAM-hungry — it runs only where there is RAM for it.** It speaks
+  American/British English only (no Persian/Arabic/other); non-Latin text is
+  rejected on purpose so the router falls back to `msedge-tts`. The model +
+  onnxruntime need several hundred MB, so on Render free (512MB) it is
+  **disabled by default** (`RENDER=true` is detected; override with
+  `KOKORO_ALLOW_ON_RENDER=1`, at the risk of an OOM that kills the whole site,
+  not just that call). It runs on the GitHub Actions worker. **Consequence:**
+  anything that renders *in-process on Render* — notably `scheduler/run`
+  (unattended uploads), and `generate-and-upload` when `USE_RENDER_WORKER` is
+  not `true` — still narrates with `msedge-tts`. Making scheduled uploads use
+  Kokoro means moving them onto the worker path, not flipping a flag.
+  Details in `lib/providers/kokoro.js`.
 - **`node --check somefile.js` is not a reliable syntax check for this
   codebase.** Discovered 2026-08-12: because these `.js` files use
   `import`/`export` without `"type": "module"` in package.json, plain
@@ -139,6 +152,13 @@ disabled entirely if this isn't set)*
 auto-registered as provider rows on first boot; otherwise just add real
 providers from `/providers` instead)*
 
+`KOKORO_DISABLED` (`1` = never use Kokoro), `KOKORO_ALLOW_ON_RENDER` (`1` =
+allow it on Render despite the 512MB limit — risky), `KOKORO_DTYPE`
+(`q8` default ≈ 92MB model; `fp32` ≈ 326MB, best quality, slower; also
+`fp16`/`q4`/`q4f16`) *(all optional, 2026-12-19 — Kokoro needs no API key.
+Only the worker/GitHub Actions side normally matters; nothing to add on Render
+unless you want to override the default.)*
+
 ## Deployment workflow (Termux, Android)
 
 Development happens by receiving changed files from an AI assistant,
@@ -209,7 +229,8 @@ git push
 - **`pipeline.js`** *(Phase 4)* — the entire TTS→media→render→upload→thumbnail→captions→community-post sequence extracted out of `generate-and-upload/route.js` into `runPipeline(params, {emit})`. `emit(obj)` has the exact same `{status, progress}` shape the old inline `send()` had. The upload-time access-token refresh is caller-supplied (`getUploadAccessToken`) rather than hardcoded, since the interactive route refreshes from the NextAuth cookie while the scheduler refreshes from the DB-stored refresh token — `pipeline.js` itself stays agnostic of which. *Phase 5: step 1 (TTS) now calls `synthesizeSpeech()` from the router instead of constructing `MsEdgeTTS` directly; the community-post step's `GROQ_API_KEY` gate was removed (same reasoning as `scriptGen.js`).*
 - **`providers/crypto.js`** *(new, Phase 5)* — `encrypt`/`decrypt` for provider API keys at rest (AES-256-GCM, key derived from `NEXTAUTH_SECRET` via SHA-256 — no new secret needed).
 - **`providers/textUtils.js`** *(new, Phase 5)* — `extractKeywords`, moved out of the old `media.js` so both `media.js` and `providers/registry.js` can use it without a circular import.
-- **`providers/registry.js`** *(new, Phase 5)* — the known-service "dictionary": for each of Groq/OpenAI/Anthropic/ElevenLabs/Stability AI/Pexels/msedge-tts, its capabilities, a connectivity `detect(apiKey)` probe, and per-capability adapter functions (`text`/`image`/`video`/`audio`) with the actual `fetch()` calls. `detectService(apiKey)` runs every `detect()` in parallel and returns the first match (or `'unknown'`). Adding a new provider = one new entry here; nothing else needs to change.
+- **`providers/registry.js`** *(new, Phase 5)* — the known-service "dictionary": for each of Groq/OpenAI/Anthropic/ElevenLabs/Stability AI/Pexels/msedge-tts, its capabilities, a connectivity `detect(apiKey)` probe, and per-capability adapter functions (`text`/`image`/`video`/`audio`) with the actual `fetch()` calls. `detectService(apiKey)` runs every `detect()` in parallel and returns the first match (or `'unknown'`). Adding a new provider = one new entry here; nothing else needs to change. *2026-12-19: also holds the `kokoro` entry (default "audio" provider; key-less entries may now define an optional `check()` used by the `/providers` connectivity button).*
+- **`providers/kokoro.js`** *(new, 2026-12-19)* — Kokoro-82M text-to-speech via the `kokoro-js` npm package, in-process on CPU: `synthesizeKokoro()` (sentence-by-sentence `stream()` → PCM → MP3 via the bundled ffmpeg, WAV fallback; model disposed after every call; calls serialized), `checkKokoroAvailable()`, and the pure helpers (voice-name check, English-only check, Render/flag guard, PCM/WAV encoders) that `tests/kokoro.test.mjs` covers. English only; disabled on Render by default — see Known constraints.
 - **`providers/router.js`** *(new, Phase 5)* — `generateText`/`fetchImages`/`fetchClips`/`synthesizeSpeech`: for each, loads the user's priority-ordered provider list for that task from the DB and tries them top-down, falling back to the next on any failure, throwing a clear aggregated Persian error only if all of them fail (or none are configured). *2026-08-10 fix: a rate-limit error (message contains "try again in Xs") no longer counts as an immediate failure — waits that long and retries the same provider (up to 2x) before falling through to the next provider or failing.*
 
 ### Components (`src/components/`)
@@ -370,6 +391,56 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-19 — Text-to-speech now uses Kokoro (local, free, no key); msedge-tts stays as the fallback
+Request: "use Kokoro for text-to-speech." Why it fits: `msedge-tts` is an unofficial, reverse-engineered client that
+keeps failing from datacenter IPs (stream drops 2026-08-20, 403s); Kokoro-82M is an open-weights model that runs
+in-process via the `kokoro-js` npm package (ONNX, CPU) — no key, no third-party service to block us.
+
+- **New `lib/providers/kokoro.js`** — `synthesizeKokoro({text, voice})`: loads the model (`onnx-community/Kokoro-82M-v1.0-ONNX`,
+  `q8`, CPU), uses `tts.stream()` (splits sentence by sentence — `generate()` silently truncates at ~510 tokens, far
+  shorter than a script), collects the PCM, encodes **MP3** (mono, 24kHz, 96k — same shape as msedge's output; needed
+  because `trimSilenceFromAudio` stream-copies into an `.mp3` container) and falls back to WAV if the bundled ffmpeg can't
+  encode. The model is **disposed after every call** (frees RAM before the FFmpeg render; onnxruntime-node can crash on
+  `process.exit()` with a live session, and the worker exits that way). Concurrent calls are queued (one model alive at a
+  time). Model load has a 3-minute timeout whose message contains "timeout", so the router's existing retry applies.
+- **Registry/router unchanged in shape**: `registry.js` gets a `kokoro` entry (`noKeyNeeded`, `adapters.audio`), plus an
+  optional `check()` on key-less entries (Kokoro reports "package installed? allowed here?" instead of the old
+  hard-coded "always available ✅"; `providers/[id]/check/route.js` uses it). Voice handling mirrors the msedge pattern:
+  a `voice` is used only if it looks like a Kokoro voice (`af_heart`, `bm_george`…); an Edge/OpenAI voice name that
+  arrives from elsewhere is ignored, and the default is picked by script mood with the same `pickMayaPose` scoring —
+  calm moods → `af_heart`, others → `af_bella` (the Jenny/Aria split, in Kokoro voices).
+- **Default priority**: `ensureBuiltInProviders()` inserts a built-in Kokoro row and, only while that row has no "audio"
+  priority entry (i.e. once), puts it at priority 0 and shifts the others down — so `msedge-tts` (and any ElevenLabs/OpenAI
+  key) become fallbacks. Once the user touches the ▲/▼ list, Kokoro's row exists and this never runs again. Disabling it from
+  `/providers` sticks; *deleting* the row makes it come back on next boot (same as msedge-tts's built-in row).
+- **Guards**: non-Latin text (Persian etc.) → rejected → router falls through to msedge-tts. `RENDER=true` → skipped unless
+  `KOKORO_ALLOW_ON_RENDER=1` (see Known constraints for what that means for scheduled uploads). Missing package → clear
+  error ("npm install kokoro-js"), router falls through; the build can never break because the import is dynamic
+  (`webpackIgnore`/`turbopackIgnore`) and not bundled.
+- **UI**: AI Studio audio tool lists 8 curated Kokoro voices; the download link/`/api/tts` filename follow the real MIME
+  (mp3 vs wav).
+
+**Needs a dependency (package.json was not part of the files this change was made from):** run
+`npm install kokoro-js --package-lock-only --ignore-scripts` in the repo, commit `package.json` + `package-lock.json`.
+`render-worker.yml` already does `npm ci`, so the worker picks it up. First worker run downloads ~92MB from HuggingFace
+(a few seconds on Actions; not cached between runs).
+
+Verified: new `tests/kokoro.test.mjs` — 16 checks, all pass, run with plain `node` (no npm install): voice/language/Render
+guards, PCM→WAV header, PCM→real MP3 through ffmpeg (duration probed from the file ≈ 3.0s for 3×1s input), WAV fallback when
+ffmpeg is missing, dispose on success *and* on failure, a failed load doesn't poison the next call, concurrent calls
+serialize, a fake `kokoro-js` package resolved by the real bare-specifier import. All changed `.js` files re-checked as
+`.mjs`; `AudioGenerator.js` JSX parse-checked with TypeScript. **NOT verified (no network/Postgres in the review sandbox):**
+the real `kokoro-js` package (API taken from its published `.d.ts` — `from_pretrained(id,{dtype,device})`,
+`stream(text,{voice})` yielding `{audio:{audio:Float32Array, sampling_rate}}`, `model.dispose()` — never executed), real
+model speed/quality, the Next.js build with the new dynamic import, and the SQL in `ensureBuiltInProviders` (plain
+SELECT/INSERT/UPDATE, reviewed by hand). **After deploy:** push, then trigger one worker video and check the log for
+`Kokoro` and the audio stage time; listen to the narration once. If the worker log says "kokoro-js نصب نیست" the dependency
+step above was missed — the video still renders (msedge-tts fallback).
+
+Files (new): `lib/providers/kokoro.js`, `tests/kokoro.test.mjs`.
+Files (modified): `lib/providers/registry.js`, `lib/db/index.js`, `app/api/providers/[id]/check/route.js`,
+`app/api/tts/route.js`, `components/ai-studio/AudioGenerator.js`, `ROADMAP.md`.
 
 ### 2026-10-01 (b) — New: "ایده‌های من" (/ideas) — a queue of the owner's own video ideas that automatic production draws from
 Request: "a place to put my ideas, so when the site uploads videos by itself it makes them from those ideas."

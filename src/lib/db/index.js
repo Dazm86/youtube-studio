@@ -247,6 +247,36 @@ async function ensureBuiltInProviders() {
      SELECT 'msedge-tts (رایگان، بدون کلید)', 'msedge-tts', NULL, ARRAY['audio'], true
      WHERE NOT EXISTS (SELECT 1 FROM providers WHERE service = 'msedge-tts' AND built_in = true)`
   );
+
+  // ۲۰۲۶-۱۲-۱۹ — Kokoro: موتورِ پیش‌فرضِ صدا. ردیفِ built-in ساخته می‌شه و —
+  // فقط یک‌بار، یعنی تا وقتی که هیچ ردیفِ اولویتی برایِ «صدا» نداره —
+  // اول لیست قرار می‌گیره؛ msedge-tts (و هر provider صداییِ دیگه‌ای که کاربر
+  // اضافه کرده) یک پله پایین‌تر می‌رن و عملاً fallback می‌شن. بعد از این‌که
+  // کاربر از /providers ترتیب رو دست‌کاری کرد (setPriorityOrder همه‌ی ردیف‌ها
+  // رو دوباره می‌نویسه، Kokoro هم داخلشه)، دیگه هیچ‌وقت دست نمی‌خوره.
+  await getPool().query(
+    `INSERT INTO providers (name, service, api_key, capabilities, built_in)
+     SELECT 'Kokoro (رایگان، محلی، بدون کلید)', 'kokoro', NULL, ARRAY['audio'], true
+     WHERE NOT EXISTS (SELECT 1 FROM providers WHERE service = 'kokoro' AND built_in = true)`
+  );
+  const kokoroRow = await getPool().query(
+    `SELECT id FROM providers WHERE service = 'kokoro' AND built_in = true ORDER BY id ASC LIMIT 1`
+  );
+  if (kokoroRow.rows.length > 0) {
+    const kokoroId = kokoroRow.rows[0].id;
+    const hasPriority = await getPool().query(
+      `SELECT 1 FROM provider_priority WHERE task_type = 'audio' AND provider_id = $1`,
+      [kokoroId]
+    );
+    if (hasPriority.rows.length === 0) {
+      await getPool().query(`UPDATE provider_priority SET priority = priority + 1 WHERE task_type = 'audio'`);
+      await getPool().query(
+        `INSERT INTO provider_priority (task_type, provider_id, priority) VALUES ('audio', $1, 0)
+         ON CONFLICT (task_type, provider_id) DO NOTHING`,
+        [kokoroId]
+      );
+    }
+  }
 }
 
 // --- فاز ۵: ارائه‌دهنده‌های API ---

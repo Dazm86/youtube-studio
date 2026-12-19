@@ -31,8 +31,11 @@ export async function POST(req, { params }) {
     }
 
     if (entry.noKeyNeeded) {
-      await recordProviderCheck(id, { ok: true, message: "همیشه در دسترسه ✅" });
-      return NextResponse.json({ ok: true, message: "همیشه در دسترسه ✅" });
+      // بعضی providerهای بدون کلید (Kokoro) شرطِ واقعیِ اجرا دارن (پکیج نصب؟
+      // این سرور مجازه؟) — اگه entry.check داره همون، وگرنه مثلِ قبل «همیشه».
+      const result = entry.check ? await entry.check() : { ok: true, message: "همیشه در دسترسه ✅" };
+      await recordProviderCheck(id, result);
+      return NextResponse.json(result);
     }
 
     const resolveApiKey = await getResolveApiKey();

@@ -30,10 +30,13 @@ export async function POST(req) {
     const synthesizeSpeech = await getSynthesizeSpeech();
     const { buffer, mimeType } = await synthesizeSpeech({ text, voice });
 
+    // Kokoro معمولاً mp3 برمی‌گردونه ولی اگه انکودِ mp3 شکست بخوره wav؛
+    // پسوندِ فایل باید با محتوا بخونه.
+    const ext = (mimeType || "").includes("wav") ? "wav" : "mp3";
     return new NextResponse(buffer, {
       headers: {
         "Content-Type": mimeType || "audio/mpeg",
-        "Content-Disposition": "attachment; filename=narration.mp3",
+        "Content-Disposition": `attachment; filename=narration.${ext}`,
       },
     });
   } catch (err) {

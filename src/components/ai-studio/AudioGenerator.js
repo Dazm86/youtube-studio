@@ -3,6 +3,17 @@
 import { useState, useEffect } from "react";
 
 const VOICES = {
+  // Kokoro فقط انگلیسی می‌خونه (آمریکایی af_/am_، بریتانیایی bf_/bm_).
+  kokoro: [
+    { id: "af_heart", label: "Heart (US, Female, Warm)" },
+    { id: "af_bella", label: "Bella (US, Female, Expressive)" },
+    { id: "af_nicole", label: "Nicole (US, Female, Soft)" },
+    { id: "af_sarah", label: "Sarah (US, Female)" },
+    { id: "am_michael", label: "Michael (US, Male)" },
+    { id: "am_fenrir", label: "Fenrir (US, Male)" },
+    { id: "bf_emma", label: "Emma (UK, Female)" },
+    { id: "bm_george", label: "George (UK, Male)" },
+  ],
   "msedge-tts": [
     { id: "en-US-AriaNeural", label: "Aria (US, Female, Natural)" },
     { id: "en-US-JennyNeural", label: "Jenny (US, Female, Calm)" },
@@ -124,10 +135,10 @@ export function AudioGenerator({ providers, onActivity }) {
             <strong>فایل صوتی تولید شد</strong>
             <a
               href={result.audioUrl}
-              download="tts-output.mp3"
+              download={`tts-output.${result.mimeType?.includes("wav") ? "wav" : "mp3"}`}
               className="btn-primary text-sm"
             >
-              ⬇️ دانلود MP3
+              ⬇️ دانلود {result.mimeType?.includes("wav") ? "WAV" : "MP3"}
             </a>
           </div>
           <audio controls src={result.audioUrl} className="w-full" />
