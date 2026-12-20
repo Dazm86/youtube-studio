@@ -6,6 +6,17 @@ import fsp from "fs/promises";
 import os from "os";
 import path from "path";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
+import { wrapCaptionText, estimateWordTimes, buildCaptionAss } from "./captions.js";
+import { tokenize } from "../script/alignTimings.js";
+import {
+  resolveEncoderSettings,
+  buildX264Args,
+  resolveEnhanceFlags,
+  buildGradeFilter,
+  isFilterSafePath,
+  composeSegmentGraph,
+  buildFeatureTiers,
+} from "./videoQuality.js";
 
 // Dynamic imports for native modules to avoid build-time issues on unsupported platforms
 async function getSharp() {
@@ -100,56 +111,16 @@ async function runFfmpeg(args, { stdinData } = {}) {
 // (public/fonts/DejaVuSans-Bold.ttf) با PIL استخراج و در برابرِ
 // اندازه‌گیریِ واقعیِ چند جمله راستی‌آزمایی شد (خطای کمتر از ۰.۰۵٪).
 // واحد: ۱۰۰۰ یونیت = یک em (استانداردِ طراحیِ فونت).
-const CHAR_WIDTHS_PER_1000EM = {
-  " ": 348, "!": 456, '"': 521, "#": 838, $: 696, "%": 1002, "&": 872, "'": 306,
-  "(": 457, ")": 457, "*": 523, "+": 838, ",": 380, "-": 415, ".": 380, "/": 365,
-  0: 696, 1: 696, 2: 696, 3: 696, 4: 696, 5: 696, 6: 696, 7: 696, 8: 696, 9: 696,
-  ":": 400, ";": 400, "<": 838, "=": 838, ">": 838, "?": 580, "@": 1000,
-  A: 774, B: 762, C: 734, D: 830, E: 683, F: 683, G: 821, H: 837, I: 372, J: 372,
-  K: 775, L: 637, M: 995, N: 837, O: 850, P: 733, Q: 850, R: 770, S: 720, T: 682,
-  U: 812, V: 774, W: 1103, X: 771, Y: 724, Z: 725,
-  "[": 457, "\\": 365, "]": 457, "^": 838, _: 500, "`": 500,
-  a: 675, b: 716, c: 593, d: 716, e: 678, f: 435, g: 716, h: 712, i: 343, j: 343,
-  k: 665, l: 343, m: 1042, n: 712, o: 687, p: 716, q: 716, r: 493, s: 595, t: 478,
-  u: 712, v: 652, w: 924, x: 645, y: 652, z: 582,
-  "{": 712, "|": 365, "}": 712, "~": 838,
-  "\u2018": 380, "\u2019": 380, "\u201c": 657, "\u201d": 657, "\u2014": 1000,
-  "\u2013": 500, "\u2026": 1000,
-};
-const DEFAULT_CHAR_WIDTH_PER_1000EM = 700; // برای کاراکترهای خارج از جدول (فارسی و ...)
+// جدولِ عرضِ کاراکترها، measureTextWidthPx و wrapCaptionText به
+// rendering/captions.js منتقل شدن (منطقِ خالص، قابلِ تست بدونِ node_modules)؛
+// این‌جا import می‌شن (بالایِ فایل).
 
-function measureTextWidthPx(text, fontsize) {
-  let units = 0;
-  for (const ch of text) {
-    units += CHAR_WIDTHS_PER_1000EM[ch] ?? DEFAULT_CHAR_WIDTH_PER_1000EM;
-  }
-  return (units * fontsize) / 1000;
-}
-
-// wrap حریصانه: کلمه‌به‌کلمه به خطِ جاری اضافه می‌کنه تا وقتی از
-// maxWidthPx رد بشه، اونجا خط رو می‌شکنه. یک کلمه‌ی تنهایی که خودش از
-// maxWidthPx بلندتره (نادر) دست‌نخورده رو خط خودش می‌مونه.
-function wrapCaptionText(text, fontsize, maxWidthPx) {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [""];
-
-  const lines = [];
-  let currentLine = words[0];
-  for (let i = 1; i < words.length; i++) {
-    const candidate = `${currentLine} ${words[i]}`;
-    if (measureTextWidthPx(candidate, fontsize) <= maxWidthPx) {
-      currentLine = candidate;
-    } else {
-      lines.push(currentLine);
-      currentLine = words[i];
-    }
-  }
-  lines.push(currentLine);
-  return lines;
-}
-
-function buildScaleFilter(targetW, targetH) {
-  return `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:color=black@1[v0]`;
+// extra: فیلترهایِ اضافه (مثلاً loop) که باید *قبل از* برچسبِ [v0] تو همون زنجیره بیان.
+// (۲۰۲۶-۱۲-۱۹ فیکس: قبلاً ",loop=…" بعد از [v0] چسبونده می‌شد؛ ffmpeg اون رو یک
+// فیلترِ بی‌ورودی می‌دید و با «Cannot find a matching stream for unlabeled input pad
+// loop» رندر رو می‌شکست — هر وقت کلیپ کوتاه‌تر از سگمنت بود.)
+function buildScaleFilter(targetW, targetH, extra = "") {
+  return `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:color=black@1${extra}[v0]`;
 }
 
 // افکتِ Ken Burns (زومِ آرومِ رو عکسِ ثابت) — اضافه‌شدِ ۲۰۲۶-۰۸-۲۲، طبقِ
@@ -172,7 +143,7 @@ function buildKenBurnsFilter(targetW, targetH, durationSec, fps) {
   );
 }
 
-function buildCaptionFilter(captionLine, videoW, videoH, fontPath, fontsize, lineIndex) {
+function buildCaptionFilter(captionLine, videoW, videoH, fontPath, fontsize, lineIndex, inLabel = "v0") {
   const margin = Math.round(videoH * 0.08);
   // فیکسِ ۲۰۲۶-۰۸-۲۱ — `\'` به‌عنوان escape برای آپاستروف تو یک مقدارِ
   // تکی‌کوتیشن‌شده‌ی ffmpeg اصلاً کار نمی‌کنه (برخلافِ escapeِ معمولیِ
@@ -205,7 +176,7 @@ function buildCaptionFilter(captionLine, videoW, videoH, fontPath, fontsize, lin
 
   const xExpr = `(w-text_w)/2`;
   const yExpr = `h-${margin}-text_h`;
-  return `[v0]drawtext=fontfile=${fontPath}:text='${wrappedText}':fontsize=${fontsize}:fontcolor=white:borderw=3:bordercolor=black@0.8:x=${xExpr}:y=${yExpr}:line_spacing=8[v1]`;
+  return `[${inLabel}]drawtext=fontfile=${fontPath}:text='${wrappedText}':fontsize=${fontsize}:fontcolor=white:borderw=3:bordercolor=black@0.8:x=${xExpr}:y=${yExpr}:line_spacing=8[v1]`;
 }
 
 // موقعیت/اندازه‌ی اورلیِ مایا — فیکسِ ۲۰۲۶-۰۸-۲۲: قبلاً پایینِ‌وسط،
@@ -338,10 +309,18 @@ async function renderVideo({
     // این‌جا نوشته بشه.
     coverImageBuffer = null,
     coverDurationSec = 0.4,
+    // ۲۰۲۶-۱۲-۱۹ — صدایِ آماده (همون که pipeline تریم/اندازه‌گیری کرده و زمان‌بندیِ
+    // سگمنت‌ها و زیرنویس رویِ اون حساب شده). اگه داده نشه (مثلاً صدازننده‌ی
+    // قدیمی)، مثلِ قبل از نو TTS ساخته می‌شه.
+    audioBuffer = null,
   } = opts;
 
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "render-"));
   const segmentFiles = [];
+  // ۲۰۲۶-۱۲-۱۹ — همه‌ی تکه‌ها (کاور هم) با *یک* تنظیماتِ x264 انکود می‌شن، چون
+  // concat با «-c copy» به SPS/PPSِ یکسان بینِ تکه‌ها نیاز داره.
+  const encoderArgs = buildX264Args(resolveEncoderSettings());
+  const flags = resolveEnhanceFlags();
 
   try {
     // ۰. فریمِ کاور (اختیاری) — اگه باشه، همیشه سگمنتِ صفرمه، قبل از
@@ -359,24 +338,43 @@ async function renderVideo({
         "-map", "[v0]",
         "-t", String(coverDurationSec),
         "-r", String(fps),
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-pix_fmt", "yuv420p",
+        ...encoderArgs,
         coverOut,
       ]);
       segmentFiles.push(coverOut);
     }
 
     // ۱. برای هر سگمنت (خط زیرنویس) یک ویدیو کوتاه بساز
+    //
+    // ۲۰۲۶-۱۲-۱۹ — بهبودِ کیفیتِ تصویر. هر سگمنت اول با «گرافِ پیشرفته» ساخته
+    // می‌شه: گریدِ رنگیِ یکدست، کراس‌فیدِ کوتاه از فریمِ آخرِ سگمنتِ قبل (بدونِ
+    // xfade، چون ffmpegِ باندل‌شده قدیمیه)، و زیرنویسِ ASS (حداکثر ۲ خط، کلمه‌ی
+    // در حالِ گفته‌شدن طلایی). اگه ffmpegِ دیپلوی‌شده هر کدوم رو نشناسه سگمنت
+    // شکست می‌خوره، و با زیرمجموعه‌هایِ کوچک‌تر (تا گرافِ قدیمیِ کامل) دوباره تلاش
+    // می‌شه؛ فقط قابلیتِ خراب تا آخرِ همین رندر خاموش می‌مونه — هیچ رندری به‌خاطرِ این‌ها
+    // کلاً خراب نمی‌شه. کلیدهایِ خاموش‌کردن: videoQuality.js (VIDEO_ENHANCE و ...).
+    const contentIdx = segments.map((s, i) => (s.endSec - s.startSec > 0 ? i : -1)).filter((i) => i >= 0);
+    const lastContentIndex = contentIdx.length ? contentIdx[contentIdx.length - 1] : -1;
+    const fontsDir = path.dirname(fontPath);
+    const featureState = {
+      ass: flags.ass && isFilterSafePath(tmpDir) && isFilterSafePath(fontsDir),
+      grade: flags.grade,
+      xfade: flags.xfadeSec > 0,
+    };
+    let prevSnapPath = null; // فریمِ آخرِ پس‌زمینه‌ی سگمنتِ قبل (JPEG)، برایِ کراس‌فید
+
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
       const dur = seg.endSec - seg.startSec;
-      if (dur <= 0) continue;
+      if (dur <= 0) {
+        prevSnapPath = null;
+        continue;
+      }
 
       // انتخاب asset متناسب (Round-robin ساده)
       const asset = assets[i % assets.length];
       let inputArg;
-      let filterComplex = "";
+      let baseFilter;
 
       if (asset.type === "video") {
         const clipPath = path.join(tmpDir, `clip_${i}.mp4`);
@@ -387,10 +385,11 @@ async function renderVideo({
         }
         inputArg = ["-i", clipPath];
         // برای ویدیو: اسکیل/پد + لپ در صورت نیاز
-        filterComplex = buildScaleFilter(width, height);
-        if (asset.loop || dur > asset.durationSec) {
-          filterComplex += `,loop=loop=-1:size=${Math.ceil(fps * (asset.durationSec || dur))},setpts=N/${fps}/TB`;
-        }
+        const loopExtra =
+          asset.loop || dur > asset.durationSec
+            ? `,loop=loop=-1:size=${Math.ceil(fps * (asset.durationSec || dur))},setpts=N/${fps}/TB`
+            : "";
+        baseFilter = buildScaleFilter(width, height, loopExtra);
       } else {
         // عکس: قبلاً یک فریمِ کاملاً ثابت بود؛ حالا زومِ آرومِ Ken Burns
         const imgPath = path.join(tmpDir, `img_${i}.png`);
@@ -400,15 +399,12 @@ async function renderVideo({
           await fsp.copyFile(asset.path, imgPath);
         }
         inputArg = ["-loop", "1", "-i", imgPath];
-        filterComplex = buildKenBurnsFilter(width, height, dur, fps);
+        baseFilter = buildKenBurnsFilter(width, height, dur, fps);
       }
-
-      // زیرنویس
-      filterComplex += `;${buildCaptionFilter(seg, width, height, fontPath, fontSize, i)}`;
 
       // مایا (اگر اسکریپت کلی هست) — انیمیشنِ پلک/دهن، ۲۰۲۶-۰۸-۲۲
       let mayaInputArg = [];
-      let finalVideoLabel = "v1"; // default: after caption filter
+      let mayaFilter = null; // "[v1]…[v2]"
       if (script) {
         // pickMayaPose از متن کل اسکریپت موود می‌گیره
         const { pickMayaPose } = await getMayaThumbnail();
@@ -427,46 +423,121 @@ async function renderVideo({
         };
         const allExist = Object.values(posePaths).every((p) => fs.existsSync(p));
         if (allExist) {
-          filterComplex += `;${buildMayaAnimationFilter(width, height, dur)}`;
+          mayaFilter = buildMayaAnimationFilter(width, height, dur);
           mayaInputArg = [
             "-loop", "1", "-i", posePaths.base,
             "-loop", "1", "-i", posePaths.blink,
             "-loop", "1", "-i", posePaths.talk,
             "-loop", "1", "-i", posePaths.talkBlink,
           ];
-          finalVideoLabel = "v2";
         } else if (fs.existsSync(posePaths.base)) {
           // اگه یکی از ۴ حالت جا افتاده بود، حداقل همون رفتارِ قبلی
           // (عکسِ ثابتِ پایه) رو داشته باشیم، نه این‌که کل اورلی رو از دست بدیم
-          filterComplex += `;${buildMayaFilter(posePaths.base, width, height)}`;
+          mayaFilter = buildMayaFilter(posePaths.base, width, height);
           mayaInputArg = ["-i", posePaths.base];
-          finalVideoLabel = "v2";
+        }
+      }
+      // برچسب‌هایِ [1:v]..[4:v] مایا ثابتن؛ ورودیِ کراس‌فید همیشه *بعد* از اون‌ها می‌آد
+      const mayaInputCount = mayaInputArg.filter((a) => a === "-i").length;
+
+      // زیرنویسِ ASS این سگمنت (زمانِ کلمه‌ها نسبت به شروعِ سگمنت)
+      let assPath = null;
+      if (featureState.ass) {
+        const segWords =
+          Array.isArray(seg.words) && seg.words.length > 0
+            ? seg.words.map((w) => ({ text: w.text, start: w.start - seg.startSec, end: w.end - seg.startSec }))
+            : estimateWordTimes(tokenize(seg.text), 0, dur);
+        const built = buildCaptionAss({
+          words: segWords,
+          durationSec: dur,
+          videoW: width,
+          videoH: height,
+          fontsize: fontSize,
+        });
+        if (built) {
+          assPath = path.join(tmpDir, `cap_${i}.ass`);
+          await fsp.writeFile(assPath, built.ass, "utf8");
         }
       }
 
+      const needSnapshot = i < lastContentIndex;
       const segOut = path.join(tmpDir, `seg_${i}.mp4`);
-      const args = [
-        "-y",
-        ...inputArg,
-        ...mayaInputArg,
-        "-filter_complex",
-        filterComplex,
-        "-map",
-        `[${finalVideoLabel}]`,
-        "-t",
-        String(dur),
-        "-r",
-        String(fps),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-pix_fmt",
-        "yuv420p",
-        segOut,
-      ];
-      await runFfmpeg(args);
+      const snapFile = path.join(tmpDir, `snap_${i}.jpg`);
+
+      // «پله»هایِ تلاش: همه‌ی قابلیت‌هایِ روشن → زیرمجموعه‌هایِ کوچک‌تر → گرافِ قدیمی
+      const tiers = buildFeatureTiers(featureState);
+
+      let lastErr = null;
+      let rendered = false;
+      for (let t = 0; t < tiers.length && !rendered; t++) {
+        const tier = tiers[t];
+        const useXfade = tier.xfade && !!prevSnapPath;
+        const xfSec = Math.min(flags.xfadeSec, dur / 3);
+        const wantSnap = needSnapshot && tier.xfade;
+        const useAss = tier.ass && !!assPath;
+
+        const graph = composeSegmentGraph({
+          baseFilter,
+          gradeFilter: tier.grade ? buildGradeFilter() : null,
+          snapshot: wantSnap ? { threshold: dur - 0.3 } : null,
+          crossfade: useXfade ? { inputIndex: 1 + mayaInputCount, sec: xfSec } : null,
+          captionFn: useAss
+            ? (inLabel) => `[${inLabel}]ass=filename=${assPath}:fontsdir=${fontsDir}[v1]`
+            : (inLabel) => buildCaptionFilter(seg, width, height, fontPath, fontSize, i, inLabel),
+          mayaFilter,
+        });
+
+        const args = [
+          "-y",
+          ...inputArg,
+          ...mayaInputArg,
+          ...(useXfade
+            ? ["-loop", "1", "-framerate", String(fps), "-t", xfSec.toFixed(3), "-i", prevSnapPath]
+            : []),
+          "-filter_complex", graph.filter,
+          "-map", `[${graph.videoLabel}]`,
+          "-t", String(dur),
+          "-r", String(fps),
+          ...encoderArgs,
+          segOut,
+        ];
+        if (graph.snapLabel) {
+          // آخرین فریمِ انتخاب‌شده فایل رو بازنویسی می‌کنه (-update 1) → فریمِ آخرِ سگمنت
+          // (-vsync نمی‌ذاریم: تو ffmpegِ جدید سراسریه و با -rِ خروجیِ اول تناقض می‌شه؛
+          // muxerِ image2 خودش بدونِ حذف/تکرارِ فریم می‌نویسه.)
+          args.push("-map", `[${graph.snapLabel}]`, "-t", String(dur), "-q:v", "3", "-f", "image2", "-update", "1", snapFile);
+        }
+
+        try {
+          await fsp.rm(snapFile, { force: true }).catch(() => {});
+          await runFfmpeg(args);
+          rendered = true;
+          if (t > 0) {
+            // قابلیتی که تو پله‌ی قبلی بود و این‌جا نیست، تا آخرِ رندر خاموش می‌شه
+            featureState.ass = tier.ass;
+            featureState.grade = tier.grade;
+            featureState.xfade = tier.xfade;
+            console.warn(
+              `render: بهبودهایِ تصویر تا آخرِ این رندر محدود شد (ass=${tier.ass} grade=${tier.grade} xfade=${tier.xfade})`
+            );
+          }
+        } catch (err) {
+          lastErr = err;
+          if (t < tiers.length - 1) {
+            console.warn(
+              `render: سگمنت ${i} با گرافِ پیشرفته شکست خورد، پله‌ی ساده‌تر امتحان می‌شه: ${String(err.message).slice(-300)}`
+            );
+          }
+        }
+      }
+      if (!rendered) throw lastErr;
+
       segmentFiles.push(segOut);
+      prevSnapPath = null;
+      if (needSnapshot && featureState.xfade) {
+        const st = await fsp.stat(snapFile).catch(() => null);
+        if (st && st.size > 0) prevSnapPath = snapFile;
+      }
     }
 
     // ۲. کانکت کردن همه سگمنت‌ها (concat demuxer)
@@ -514,11 +585,20 @@ async function renderVideo({
       concatOut,
     ]);
 
-    // ۳. синтеز صدا (TTS) برای کل اسکریپت
+    // ۳. صدایِ روایت
+    //
+    // ۲۰۲۶-۱۲-۱۹ — قبلاً این‌جا *دوباره* synthesizeSpeech صدا زده می‌شد (صدایِ
+    // pipeline فقط برایِ اندازه‌گیریِ مدت استفاده می‌شد و دور ریخته می‌شد):
+    // دو برابر هزینه/زمان (روی Kokoro: دو بار لودِ مدل)، و صدایِ دوم می‌تونست
+    // با اولی فرق کنه (مکث/تلفظِ متفاوت) → زیرنویس و رسانه از صدا جدا می‌افتادن.
+    // الان همون audioBufferِ pipeline استفاده می‌شه.
     const ttsPath = path.join(tmpDir, "tts.mp3");
-    const { buffer: ttsBuffer } = await import("../providers/router.js").then((m) =>
-      m.synthesizeSpeech({ text: script })
-    );
+    let ttsBuffer = Buffer.isBuffer(audioBuffer) && audioBuffer.length > 0 ? audioBuffer : null;
+    if (!ttsBuffer) {
+      ({ buffer: ttsBuffer } = await import("../providers/router.js").then((m) =>
+        m.synthesizeSpeech({ text: script })
+      ));
+    }
     await fsp.writeFile(ttsPath, ttsBuffer);
 
     // ۴. ترکیب صدا + ویدیو (+ BGM اختیاری)
@@ -569,15 +649,20 @@ async function renderVideo({
     const buildArgs = (normalize) => [
       ...finalArgs,
       "-filter_complex",
-      buildFinalAudioFilter({ hasBgm, bgmVolume, delayMs, totalDurationSec, normalize }),
+      buildFinalAudioFilter({ hasBgm, bgmVolume, delayMs, totalDurationSec, normalize, highpassHz }),
       "-map", "0:v",
       "-map", "[a]",
       "-c:v", "copy",
       "-c:a", "aac",
       "-b:a", "128k",
       "-shortest",
+      // moov اول فایل: پخشِ سریع‌تر تو یوتیوب/مرورگر (فقط جابه‌جاییِ متادیتا، بدونِ ری‌انکود)
+      "-movflags", "+faststart",
       outputPath,
     ];
+    // بالاگذرِ ۸۰Hz رویِ روایت (AUDIO_HIGHPASS_HZ=0 خاموشش می‌کنه)
+    const envHp = process.env.AUDIO_HIGHPASS_HZ;
+    const highpassHz = envHp !== undefined && envHp !== "" && Number.isFinite(Number(envHp)) ? Number(envHp) : 80;
     const wantNormalize = process.env.DISABLE_LOUDNORM !== "true";
     try {
       await runFfmpeg(buildArgs(wantNormalize));

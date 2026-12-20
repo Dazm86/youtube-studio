@@ -85,10 +85,10 @@ export async function POST(req) {
               tags: (meta.tags || []).join(", "),
               titleB: meta.titleB,
               thumbnailTextB: meta.thumbnailTextB,
-              privacyStatus: privacyStatus || "private",
+              privacyStatus: privacyStatus || "public",
               publishAt,
               videoMode: mode,
-              useVideoClips: !!useVideoClips,
+              useVideoClips: useVideoClips !== false,
               imageKeyword: "",
               // ۲۰۲۶-۰۹-۰۵ — فقط برای این‌که api/jobs/callback بعداً
               // بتونه موضوعِ Trend Finder رو «produced» علامت بزنه؛

@@ -11,7 +11,8 @@ import { translateCaptions } from "./script/translate.js";
 import { extractVisualKeywordsForSegments } from "./script/visualKeywords.js";
 import { mediaKey, pickUnused } from "./media/dedupe.js";
 import { checkRiskyKeywords, checkMispronunciationRisks, needsHealthDisclaimer, HEALTH_DISCLAIMER } from "./script/safetyText.js";
-import { hasPronunciation } from "./providers/pronunciation.js";
+import { hasPronunciation, applyPronunciations } from "./providers/pronunciation.js";
+import { tokenize, buildExactTimings, sentenceDurationsFromWordTimes } from "./script/alignTimings.js";
 
 // checkRiskyKeywords به safetyText.js منتقل شد (قابلِ تست بدونِ node_modules)؛
 // اینجا re-export می‌شه تا importهایِ قبلی (تست‌ها و ...) بدونِ تغییر کار کنن.
@@ -328,7 +329,9 @@ async function runPipelineCore(
   // --- ۱. ساخت صدا ---
   beginStage("audio");
   emit({ status: "مرحله ۱ از ۵: در حال ساخت صدا...", progress: 2 });
-  const { buffer: rawAudioBuffer } = await synthesizeSpeech({ text: script });
+  // ۲۰۲۶-۱۲-۱۹ — Kokoro علاوه بر صدا، زمانِ دقیقِ هر جمله (timings) رو هم
+  // برمی‌گردونه؛ بقیه‌ی providerها نه (undefined → همون تخمینِ قبلی).
+  const { buffer: rawAudioBuffer, timings: ttsTimings } = await synthesizeSpeech({ text: script });
 
   // Get rendering functions dynamically
   const { trimSilenceFromAudio, detectLongSilences, estimateAudioDurationSec: estimateAudioDuration } = await getRendering();
@@ -337,7 +340,11 @@ async function runPipelineCore(
   // — قبل از این‌که audioDurationSec (که کلِ تایمینگِ رسانه/رندر بهش
   // وابسته‌ست) محاسبه بشه می‌بریمش، تا هوکِ اولِ ویدیو معطل نمونه و این
   // تریم با محاسباتِ بعدی هم‌خون بمونه.
-  const audioBuffer = await trimSilenceFromAudio(rawAudioBuffer);
+  // Kokoro سکوتِ اول/آخر رو خودش رویِ PCM بریده و زمان‌ها رو نسبت به همون
+  // صدا حساب کرده؛ تریمِ دوباره (که ممکنه چند ده میلی‌ثانیه جابه‌جا کنه)
+  // تایمینگِ دقیق رو خراب می‌کرد — پس برایِ اون صدا رد می‌شه.
+  const hasExactTimings = Array.isArray(ttsTimings) && ttsTimings.length > 0;
+  const audioBuffer = hasExactTimings ? rawAudioBuffer : await trimSilenceFromAudio(rawAudioBuffer);
   endStage("audio");
   emit({ status: "صدا ساخته شد ✅", progress: 8 });
 
@@ -389,7 +396,41 @@ async function runPipelineCore(
   const mediaCount = isShort
     ? Math.min(30, Math.max(8, Math.ceil(audioDurationSec / 2.5)))
     : Math.min(120, Math.max(6, Math.ceil(audioDurationSec / 4)));
-  const { durations, captions } = distributeDurations(script, mediaCount, audioDurationSec);
+  const legacyDistribution = distributeDurations(script, mediaCount, audioDurationSec);
+  let durations = legacyDistribution.durations;
+  const captions = legacyDistribution.captions;
+
+  // ۲۰۲۶-۱۲-۱۹ — زمان‌بندیِ دقیق: اگه صدا از Kokoro اومده، زمانِ هر کلمه‌ی
+  // اسکریپت از زمانِ واقعیِ جمله‌ها حساب می‌شه؛ مرزِ هر بخشِ رسانه وسطِ مکثِ
+  // واقعی می‌افته و زیرنویسِ کلمه‌به‌کلمه با صدا هم‌زمانه. هر جایِ این زنجیره
+  // که نخونه (تعدادِ توکن، تایمِ مشکوک)، بدونِ خطا همون تخمینِ نسبیِ قبلی می‌مونه.
+  let wordTimes = null;
+  let segmentWordRanges = null;
+  if (hasExactTimings) {
+    try {
+      const exact = buildExactTimings({
+        script,
+        chunks: ttsTimings,
+        imageCount: mediaCount,
+        totalDuration: audioDurationSec,
+        spokenForm: applyPronunciations,
+      });
+      if (exact) {
+        wordTimes = exact.wordTimes;
+        durations = exact.durations;
+        segmentWordRanges = exact.ranges;
+      }
+      console.log(
+        wordTimes
+          ? `زمان‌بندیِ دقیقِ Kokoro اعمال شد (${wordTimes.length} کلمه)`
+          : "زمان‌بندیِ دقیقِ Kokoro با اسکریپت هم‌تراز نشد — تخمینِ نسبی استفاده می‌شه"
+      );
+    } catch (alignErr) {
+      console.warn("هم‌ترازیِ زمان‌بندیِ Kokoro شکست خورد (نادیده گرفته می‌شه):", alignErr.message);
+      wordTimes = null;
+      segmentWordRanges = null;
+    }
+  }
 
   // --- فصل‌بندیِ خودکار (Chapters) — فقط ویدیوهای بلند، چون Shorts نه
   // جایی برای نشون‌دادنِ فصل‌ها دارن نه اصلاً به این حدِ طول می‌رسن. شکستِ
@@ -609,7 +650,14 @@ async function runPipelineCore(
       const startSec = cursor;
       const endSec = cursor + durations[i];
       cursor = endSec;
-      return { text, startSec, endSec };
+      const seg = { text, startSec, endSec };
+      // زمانِ مطلقِ کلمه‌هایِ این بخش (renderVideo نسبی‌شون می‌کنه) — فقط وقتی دقیقه
+      if (wordTimes && segmentWordRanges) {
+        const [from, to] = segmentWordRanges[i];
+        const toks = tokenize(text);
+        seg.words = wordTimes.slice(from, to + 1).map((t, k) => ({ text: toks[k], start: t.start, end: t.end }));
+      }
+      return seg;
     });
 
     await renderVideo({
@@ -625,6 +673,10 @@ async function runPipelineCore(
         fontSize: videoMode === "short" ? 44 : 48,
         bgmPath,
         bgmVolume: 0.12,
+        // همون صدایِ تریم‌شده‌ای که مدت و زمان‌بندی رویش حساب شد — قبلاً renderVideo
+        // دوباره TTS می‌ساخت (دو بار هزینه/رم، و صدایِ دوم می‌تونست با اولی
+        // چند ده ثانیه فرق کنه و زیرنویس از صدا جدا بیفته).
+        audioBuffer,
       },
     });
 
@@ -800,10 +852,16 @@ async function runPipelineCore(
   // می‌کردن یا وسطِ جمله می‌بریدن. حالا مستقیم از خودِ متنِ اسکریپت
   // جمله‌جمله جدا می‌شه، با زمان‌بندیِ دقیقِ متناسب با تعدادِ کلمه‌ی هر
   // جمله — یک جمله در هر خط، نه یک بلوکِ زمانیِ ثابت.
-  const { captions: subtitleCaptions, durations: subtitleDurations } = buildSentenceCaptions(
+  const { captions: subtitleCaptions, durations: legacySubtitleDurations } = buildSentenceCaptions(
     script,
     audioDurationSec
   );
+  // اگه زمانِ دقیقِ کلمه‌ها هست، مرزِ هر جمله از اون می‌آد (نه سهمِ کلمه‌ها)
+  let subtitleDurations = legacySubtitleDurations;
+  if (wordTimes) {
+    const exactSub = sentenceDurationsFromWordTimes(subtitleCaptions, wordTimes, audioDurationSec);
+    if (exactSub && exactSub.length === subtitleCaptions.length) subtitleDurations = exactSub;
+  }
 
   // --- ۶. زیرنویس انگلیسی ---
   let captionStatus = "skipped";

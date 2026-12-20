@@ -76,9 +76,14 @@ export function kokoroSkipReason(env = process.env) {
   return null;
 }
 
-function resolveDtype(env = process.env) {
+// ۲۰۲۶-۱۲-۱۹ — روی worker (GitHub Actions، چند گیگ رم) مدلِ fp32 (~۳۲۵MB) رو
+// پیش‌فرض می‌گیریم: کیفیتِ صدا از q8 بهتره (نویزِ کوانتیزه‌ی کمتر) و رم مشکلی
+// نیست. جاهایِ دیگه (لوکال/Render با KOKORO_ALLOW_ON_RENDER) همون q8 سبک.
+// KOKORO_DTYPE همیشه برنده‌ست.
+export function resolveDtype(env = process.env) {
   const wanted = String(env.KOKORO_DTYPE || "").trim().toLowerCase();
-  return VALID_DTYPES.has(wanted) ? wanted : DEFAULT_DTYPE;
+  if (VALID_DTYPES.has(wanted)) return wanted;
+  return env.GITHUB_ACTIONS === "true" ? "fp32" : DEFAULT_DTYPE;
 }
 
 // import با اسمِ متغیر + کامنتِ ignore تا bundlerِ Next (Turbopack/webpack)
@@ -208,6 +213,83 @@ async function encodeMp3(pcm, sampleRate, ffmpegPath) {
   }
 }
 
+// ---------- تریمِ سکوت و زمان‌بندیِ جمله‌ها (روی PCM) ----------
+
+// آستانه‌ی «صدا»: دامنه‌ی ۱۶-بیتی (~ -۴۸dBFS). Kokoro ته/اولِ هر جمله یک
+// سکوتِ تقریباً صفر می‌ذاره؛ نویزِ مدل بالای این آستانه نمی‌ره.
+const SILENCE_THRESHOLD_16 = 131;
+const KEEP_HEAD_SEC = 0.04;
+const KEEP_TAIL_SEC = 0.12;
+
+// اندیسِ (نمونه‌ی) اولین و آخرین بخشِ صدادار؛ null اگه همه‌ش سکوته
+export function findSpeechBounds(pcm, threshold = SILENCE_THRESHOLD_16) {
+  const n = Math.floor(pcm.length / 2);
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < n; i++) {
+    if (Math.abs(pcm.readInt16LE(i * 2)) > threshold) {
+      first = i;
+      break;
+    }
+  }
+  if (first === -1) return null;
+  for (let i = n - 1; i >= first; i--) {
+    if (Math.abs(pcm.readInt16LE(i * 2)) > threshold) {
+      last = i;
+      break;
+    }
+  }
+  return { first, last };
+}
+
+/**
+ * chunks: [{ text, pcm }] به ترتیب. سکوتِ اولِ اولین و آخرِ آخرین تکه رو می‌بره
+ * (با کمی حاشیه) و برایِ هر تکه بازه‌ی *صدادار* رو برحسبِ ثانیه (نسبت به ابتدایِ
+ * صدایِ نهایی) برمی‌گردونه. سکوت‌هایِ بینِ جمله‌ها دست‌نخورده می‌مونن (مکثِ طبیعی).
+ * @returns {{ pcm: Buffer, timings: {text:string,startSec:number,endSec:number}[] }}
+ */
+export function trimAndTime(chunks, sampleRate) {
+  const bounds = chunks.map((c) => findSpeechBounds(c.pcm));
+  const pcms = chunks.map((c) => c.pcm);
+
+  const firstIdx = bounds.findIndex(Boolean);
+  const lastIdx = bounds.length - 1 - [...bounds].reverse().findIndex(Boolean);
+  const adjusted = bounds.map((b) => (b ? { ...b } : null));
+
+  if (firstIdx !== -1) {
+    // سرِ اولین تکه
+    const keepHead = Math.round(KEEP_HEAD_SEC * sampleRate);
+    const cut = Math.max(0, adjusted[firstIdx].first - keepHead);
+    // تکه‌های بی‌صدایِ قبل از اولین تکه‌ی صدادار هم حذف می‌شن
+    for (let i = 0; i < firstIdx; i++) pcms[i] = Buffer.alloc(0);
+    pcms[firstIdx] = pcms[firstIdx].subarray(cut * 2);
+    adjusted[firstIdx].first -= cut;
+    adjusted[firstIdx].last -= cut;
+
+    // ته آخرین تکه
+    const keepTail = Math.round(KEEP_TAIL_SEC * sampleRate);
+    const endSample = Math.min(Math.floor(pcms[lastIdx].length / 2), adjusted[lastIdx].last + 1 + keepTail);
+    pcms[lastIdx] = pcms[lastIdx].subarray(0, endSample * 2);
+    for (let i = lastIdx + 1; i < pcms.length; i++) pcms[i] = Buffer.alloc(0);
+  }
+
+  const timings = [];
+  let offset = 0; // نمونه
+  chunks.forEach((c, i) => {
+    const b = adjusted[i];
+    if (b && pcms[i].length > 0) {
+      timings.push({
+        text: c.text,
+        startSec: (offset + b.first) / sampleRate,
+        endSec: (offset + b.last + 1) / sampleRate,
+      });
+    }
+    offset += Math.floor(pcms[i].length / 2);
+  });
+
+  return { pcm: Buffer.concat(pcms), timings };
+}
+
 // ---------- صف: هر بار فقط یک سنتزِ همزمان (هر کدوم یک مدلِ جدا لود می‌کنه) ----------
 
 let queueTail = Promise.resolve();
@@ -252,7 +334,7 @@ export async function synthesizeKokoro({ text, voice }, opts = {}) {
     }
 
     try {
-      const pcmChunks = [];
+      const pcmChunks = []; // [{ text, pcm }] — متنِ هر جمله برایِ زمان‌بندیِ زیرنویس لازمه
       let sampleRate = DEFAULT_SAMPLE_RATE;
       // stream() خودش متن رو جمله‌به‌جمله می‌شکنه — generate() بالایِ ~۵۱۰ توکن
       // بی‌صدا truncate می‌کنه و یک اسکریپتِ کامل خیلی بلندتره.
@@ -263,18 +345,23 @@ export async function synthesizeKokoro({ text, voice }, opts = {}) {
           throw new Error("خروجیِ Kokoro شکلِ ناشناخته‌ای داشت (RawAudio.audio پیدا نشد)");
         }
         if (raw.sampling_rate) sampleRate = raw.sampling_rate;
-        pcmChunks.push(float32ToPcm16(samples));
+        pcmChunks.push({ text: String(chunk?.text ?? ""), pcm: float32ToPcm16(samples) });
       }
 
-      const pcm = Buffer.concat(pcmChunks);
+      if (pcmChunks.every((c) => c.pcm.length === 0)) throw new Error("Kokoro هیچ صدایی تولید نکرد");
+
+      // سکوتِ اول/آخر بریده می‌شه (تا هوکِ ویدیو معطل نمونه) و زمانِ دقیقِ هر
+      // جمله ثبت می‌شه. چون این‌جا خودمون تریم می‌کنیم، pipeline دیگه
+      // trimSilenceFromAudio رو برایِ Kokoro صدا نمی‌زنه (تایمینگ جابه‌جا نشه).
+      const { pcm, timings } = trimAndTime(pcmChunks, sampleRate);
       if (pcm.length === 0) throw new Error("Kokoro هیچ صدایی تولید نکرد");
 
       try {
         const ffmpegPath = opts.ffmpegPath || (await resolveFfmpegPath());
-        return { buffer: await encodeMp3(pcm, sampleRate, ffmpegPath), mimeType: "audio/mpeg" };
+        return { buffer: await encodeMp3(pcm, sampleRate, ffmpegPath), mimeType: "audio/mpeg", timings };
       } catch (encErr) {
         console.warn(`kokoro: انکودِ mp3 شکست خورد — WAV برمی‌گردونیم (${encErr.message})`);
-        return { buffer: pcm16ToWav(pcm, sampleRate), mimeType: "audio/wav" };
+        return { buffer: pcm16ToWav(pcm, sampleRate), mimeType: "audio/wav", timings };
       }
     } finally {
       await disposeModel(tts);

@@ -20,6 +20,9 @@ import {
   synthesizeKokoro,
   checkKokoroAvailable,
   KOKORO_CALM_VOICE,
+  resolveDtype,
+  findSpeechBounds,
+  trimAndTime,
 } from "../src/lib/providers/kokoro.js";
 
 let passed = 0;
@@ -293,6 +296,88 @@ await test("checkKokoroAvailable: نصب‌نبودن، Render و حالتِ س�
   assert.match(r2.message, /Render/);
   const r3 = await checkKokoroAvailable({ loadModule: fakeKokoro(), env: OK_ENV });
   assert.equal(r3.ok, true);
+});
+
+// ---- ۲۰۲۶-۱۲-۱۹: زمان‌بندی، تریمِ سکوت، dtype روی worker ----
+
+function pcmOf(parts, rate = 24000) {
+  // parts: [[ثانیه، دامنه]] — دامنه ۰ = سکوت
+  const bufs = parts.map(([sec, amp]) => {
+    const n = Math.round(sec * rate);
+    const b = Buffer.alloc(n * 2);
+    for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(amp * Math.sin(i / 7)), i * 2);
+    return b;
+  });
+  return Buffer.concat(bufs);
+}
+
+await test("resolveDtype: روی GitHub Actions پیش‌فرض fp32، جای دیگه q8، و KOKORO_DTYPE برنده‌ست", () => {
+  assert.equal(resolveDtype({}), "q8");
+  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true" }), "fp32");
+  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true", KOKORO_DTYPE: "q8" }), "q8");
+  assert.equal(resolveDtype({ KOKORO_DTYPE: "fp16" }), "fp16");
+  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true", KOKORO_DTYPE: "bogus" }), "fp32");
+});
+
+await test("findSpeechBounds: اولین/آخرین نمونه‌ی صدادار؛ سکوتِ کامل null", () => {
+  const pcm = pcmOf([[0.5, 0], [0.25, 8000], [0.5, 0]]);
+  const b = findSpeechBounds(pcm);
+  assert.ok(Math.abs(b.first / 24000 - 0.5) < 0.01, String(b.first));
+  assert.ok(Math.abs((b.last + 1) / 24000 - 0.75) < 0.01, String(b.last));
+  assert.equal(findSpeechBounds(pcmOf([[0.3, 0]])), null);
+});
+
+await test("trimAndTime: سکوتِ اول/آخر بریده می‌شه، مکثِ بینِ جمله‌ها می‌مونه، زمان‌ها دقیقن", () => {
+  const rate = 24000;
+  const chunks = [
+    { text: "Hello there.", pcm: pcmOf([[0.4, 0], [1.0, 8000], [0.3, 0]]) },
+    { text: "Breathe in.", pcm: pcmOf([[0.2, 0], [0.5, 8000], [0.6, 0]]) },
+  ];
+  const { pcm, timings } = trimAndTime(chunks, rate);
+  // سرِ اول: ۰.۴ → ۰.۰۴ (۰.۳۶ بریده)؛ ته: ۰.۶ → ۰.۱۲ (۰.۴۸ بریده)
+  const total = pcm.length / 2 / rate;
+  assert.ok(Math.abs(total - (0.4 + 1.0 + 0.3 + 0.2 + 0.5 + 0.6 - 0.36 - 0.48)) < 0.01, String(total));
+  assert.equal(timings.length, 2);
+  assert.ok(Math.abs(timings[0].startSec - 0.04) < 0.01);
+  assert.ok(Math.abs(timings[0].endSec - 1.04) < 0.01);
+  // جمله‌ی دوم: بعد از ۰.۳ سکوتِ ته‌ی جمله‌ی اول + ۰.۲ سکوتِ سرِ جمله‌ی دوم
+  assert.ok(Math.abs(timings[1].startSec - (1.04 + 0.3 + 0.2)) < 0.01, String(timings[1].startSec));
+  assert.ok(Math.abs(timings[1].endSec - (1.04 + 0.5 + 0.5)) < 0.01, String(timings[1].endSec));
+  assert.ok(timings[1].endSec <= total);
+  assert.equal(timings[0].text, "Hello there.");
+});
+
+await test("trimAndTime: تکه‌ی بی‌صدا نه تایمینگ می‌گیره نه زمان رو به‌هم می‌زنه", () => {
+  const rate = 24000;
+  const chunks = [
+    { text: "a", pcm: pcmOf([[0.5, 8000]]) },
+    { text: "...", pcm: pcmOf([[0.3, 0]]) },
+    { text: "b", pcm: pcmOf([[0.5, 8000]]) },
+  ];
+  const { timings } = trimAndTime(chunks, rate);
+  assert.deepEqual(timings.map((t) => t.text), ["a", "b"]);
+  assert.ok(Math.abs(timings[1].startSec - 0.8) < 0.01);
+});
+
+await test("synthesizeKokoro: timings با متنِ جمله‌ها برمی‌گرده", async () => {
+  const loadModule = async () => ({
+    KokoroTTS: {
+      async from_pretrained() {
+        return {
+          model: { dispose: async () => {} },
+          async *stream() {
+            yield { text: "One two.", audio: { audio: sine(1), sampling_rate: 24000 } };
+            yield { text: "Three four five.", audio: { audio: sine(2), sampling_rate: 24000 } };
+          },
+        };
+      },
+    },
+  });
+  const r = await synthesizeKokoro({ text: "One two. Three four five." }, { loadModule, env: OK_ENV, ffmpegPath: "/nonexistent/ffmpeg" });
+  assert.equal(r.timings.length, 2);
+  assert.equal(r.timings[0].text, "One two.");
+  assert.ok(r.timings[0].endSec <= r.timings[1].startSec);
+  assert.ok(Math.abs(r.timings[1].endSec - 3) < 0.15, String(r.timings[1].endSec));
 });
 
 console.log(`\n${passed} تست موفق${process.exitCode ? " — ولی بعضی‌ها FAIL شدن" : ""}`);

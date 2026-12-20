@@ -129,7 +129,7 @@ async function runScheduledPipeline(schedule) {
         tags: (metadata.tags || []).join(", "),
         privacyStatus: schedule.privacy_status || "public",
         videoMode: schedule.video_mode,
-        useVideoClips: false,
+        useVideoClips: true,
         imageKeyword: "",
         titleB: metadata.titleB,
         thumbnailTextB: metadata.thumbnailTextB,

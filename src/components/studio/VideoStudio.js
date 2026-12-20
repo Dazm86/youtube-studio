@@ -18,7 +18,7 @@ export default function VideoStudio({ mode }) {
   // موقعِ گرفتن اسکرین‌شاتِ تامبنیل.
   const [mayaExpressionHint, setMayaExpressionHint] = useState("");
   const [description, setDescription] = useState("");
-  const [privacyStatus, setPrivacyStatus] = useState("private");
+  const [privacyStatus, setPrivacyStatus] = useState("public");
   const [publishAt, setPublishAt] = useState("");
   const [file, setFile] = useState(null);
   const [status, setStatus] = useState("");
@@ -69,7 +69,7 @@ export default function VideoStudio({ mode }) {
   const genStartRef = useRef(null);
   const [uploadedVideoId, setUploadedVideoId] = useState(null);
   const [videoBgImageUrl, setVideoBgImageUrl] = useState("");
-  const [useVideoClips, setUseVideoClips] = useState(false);
+  const [useVideoClips, setUseVideoClips] = useState(true);
 
   // فیکسِ ۲۰۲۶-۰۸-۲۲ — قبلاً videoBgImageUrl هیچ‌وقت set نمی‌شد، پس
   // آپلودِ دستی همیشه bgImageUrl خالی می‌فرستاد و تامبنیل همیشه فقط

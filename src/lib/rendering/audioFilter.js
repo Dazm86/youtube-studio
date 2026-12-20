@@ -6,6 +6,10 @@
 //    `aresample=44100` بعدش لازمه چون loudnorm خروجی رو تا 192kHz
 //    upsample می‌کنه (رفتارِ شناخته‌شده‌ی این فیلتر).
 // ۲. fade in/out رویِ BGM، تا موزیک ناگهانی شروع/قطع نشه.
+// ۲۰۲۶-۱۲-۱۹ — highpassHz (پیش‌فرض ۰ = خاموش، پس خروجیِ قبلی بدونِ تغییره):
+//    فیلترِ بالاگذرِ ملایم رویِ *روایت* (نه BGM) — لرزش/رومبلِ زیرِ ۸۰Hz که
+//    TTSهایِ محلی (Kokoro) و میکسِ BGM گاهی دارن رو می‌بره، بدونِ این‌که
+//    به وضوحِ صدا دست بزنه. highpass از قدیمی‌ترین نسخه‌هایِ ffmpeg هست.
 // normalize=false → همون filterِ قدیمی (بدونِ loudnorm)، برایِ fallback اگه
 // ffmpegِ دیپلوی‌شده (قدیمی) با loudnorm شکست بخوره.
 
@@ -19,9 +23,11 @@ export function buildFinalAudioFilter({
   normalize = true,
   fadeInSec = 2,
   fadeOutSec = 3,
+  highpassHz = 0,
 } = {}) {
   const tail = normalize ? `,${LOUDNORM}` : "";
-  const narr = delayMs > 0 ? `adelay=${delayMs}|${delayMs}` : null;
+  const hp = highpassHz > 0 ? `highpass=f=${Math.round(highpassHz)}` : null;
+  const narr = [hp, delayMs > 0 ? `adelay=${delayMs}|${delayMs}` : null].filter(Boolean).join(",") || null;
 
   if (!hasBgm) {
     const chain = [narr, normalize ? LOUDNORM : null].filter(Boolean).join(",");

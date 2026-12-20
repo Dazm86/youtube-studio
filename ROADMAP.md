@@ -57,6 +57,15 @@ a fix that assumes they don't exist:
   not `true` — still narrates with `msedge-tts`. Making scheduled uploads use
   Kokoro means moving them onto the worker path, not flipping a flag.
   Details in `lib/providers/kokoro.js`.
+- **Video enhancements are fallback-first because the bundled ffmpeg is untestable
+  here (2026-12-20).** `@ffmpeg-installer/ffmpeg` is an old static build; the colour
+  grade, crossfade (`split`/`select`/`fade alpha`) and ASS captions (needs libass)
+  were tested on ffmpeg 6.1 only. `renderVideo` retries each segment with fewer
+  features (down to the old graph) instead of failing — so a broken filter means
+  *lost polish*, not a failed render; the log line "بهبودهایِ تصویر … محدود شد"
+  tells you what was lost. Don't add new filter options to the segment graph without
+  keeping that ladder (`rendering/videoQuality.js: buildFeatureTiers`). Don't raise
+  CRF quality on Render: the finished file is read fully into memory there.
 - **`node --check somefile.js` is not a reliable syntax check for this
   codebase.** Discovered 2026-08-12: because these `.js` files use
   `import`/`export` without `"type": "module"` in package.json, plain
@@ -157,7 +166,15 @@ allow it on Render despite the 512MB limit — risky), `KOKORO_DTYPE`
 (`q8` default ≈ 92MB model; `fp32` ≈ 326MB, best quality, slower; also
 `fp16`/`q4`/`q4f16`) *(all optional, 2026-12-19 — Kokoro needs no API key.
 Only the worker/GitHub Actions side normally matters; nothing to add on Render
-unless you want to override the default.)*
+unless you want to override the default. Since 2026-12-20 `KOKORO_DTYPE` defaults
+to `fp32` when `GITHUB_ACTIONS=true`.)*
+
+`VIDEO_ENHANCE` (`off` = disable the colour grade, crossfade and ASS captions
+all at once), `VIDEO_GRADE` (`off`), `VIDEO_CROSSFADE_SEC` (`0` = off, default
+`0.35`, max `1`), `VIDEO_CAPTIONS` (`legacy` = old drawtext captions),
+`VIDEO_CRF` (14–32) and `VIDEO_PRESET` (x264 preset), `AUDIO_HIGHPASS_HZ`
+(default `80`, `0` = off) *(all optional, 2026-12-20 — emergency switches /
+tuning; defaults: worker `crf 20 / fast`, elsewhere the old crf 23 / veryfast.)*
 
 ## Deployment workflow (Termux, Android)
 
@@ -230,7 +247,8 @@ git push
 - **`providers/crypto.js`** *(new, Phase 5)* — `encrypt`/`decrypt` for provider API keys at rest (AES-256-GCM, key derived from `NEXTAUTH_SECRET` via SHA-256 — no new secret needed).
 - **`providers/textUtils.js`** *(new, Phase 5)* — `extractKeywords`, moved out of the old `media.js` so both `media.js` and `providers/registry.js` can use it without a circular import.
 - **`providers/registry.js`** *(new, Phase 5)* — the known-service "dictionary": for each of Groq/OpenAI/Anthropic/ElevenLabs/Stability AI/Pexels/msedge-tts, its capabilities, a connectivity `detect(apiKey)` probe, and per-capability adapter functions (`text`/`image`/`video`/`audio`) with the actual `fetch()` calls. `detectService(apiKey)` runs every `detect()` in parallel and returns the first match (or `'unknown'`). Adding a new provider = one new entry here; nothing else needs to change. *2026-12-19: also holds the `kokoro` entry (default "audio" provider; key-less entries may now define an optional `check()` used by the `/providers` connectivity button).*
-- **`providers/kokoro.js`** *(new, 2026-12-19)* — Kokoro-82M text-to-speech via the `kokoro-js` npm package, in-process on CPU: `synthesizeKokoro()` (sentence-by-sentence `stream()` → PCM → MP3 via the bundled ffmpeg, WAV fallback; model disposed after every call; calls serialized), `checkKokoroAvailable()`, and the pure helpers (voice-name check, English-only check, Render/flag guard, PCM/WAV encoders) that `tests/kokoro.test.mjs` covers. English only; disabled on Render by default — see Known constraints.
+- **`providers/kokoro.js`** *(new, 2026-12-19)* — Kokoro-82M text-to-speech via the `kokoro-js` npm package, in-process on CPU: `synthesizeKokoro()` (sentence-by-sentence `stream()` → PCM → MP3 via the bundled ffmpeg, WAV fallback; model disposed after every call; calls serialized), `checkKokoroAvailable()`, and the pure helpers (voice-name check, English-only check, Render/flag guard, PCM/WAV encoders) that `tests/kokoro.test.mjs` covers. English only; disabled on Render by default — see Known constraints. *2026-12-20: also returns per-sentence `timings` (PCM-trimmed) and defaults to `fp32` on the worker.*
+- **`rendering/captions.js`** *(new, 2026-12-20)* — pure caption logic (width table, wrap, balanced 2-line pages, per-word time estimation, ASS builder); `rendering/videoQuality.js` *(new)* — encoder settings, enhancement flags, grade filter, segment-graph composer and the fallback ladder; `script/alignTimings.js` *(new)* — Kokoro sentence timings → per-word times → media-segment durations (`buildExactTimings`). All three are dependency-free so their tests run with plain `node`.
 - **`providers/router.js`** *(new, Phase 5)* — `generateText`/`fetchImages`/`fetchClips`/`synthesizeSpeech`: for each, loads the user's priority-ordered provider list for that task from the DB and tries them top-down, falling back to the next on any failure, throwing a clear aggregated Persian error only if all of them fail (or none are configured). *2026-08-10 fix: a rate-limit error (message contains "try again in Xs") no longer counts as an immediate failure — waits that long and retries the same provider (up to 2x) before falling through to the next provider or failing.*
 
 ### Components (`src/components/`)
@@ -391,6 +409,55 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-20 — Video quality pass: exact Kokoro timings, 2-line word-highlight captions, colour grade, crossfades, better encode; double TTS removed
+Request: "add all" of the video-quality suggestions. Several earlier suggestions (loudnorm, per-sentence footage matching,
+real clips, hook rules, thumbnail text) already existed — only the real gaps were filled:
+- **Double TTS removed (the important one).** `renderVideo()` used to call `synthesizeSpeech()` *again* for the final
+  audio; the pipeline's own (silence-trimmed) buffer was only used to measure duration. Result: twice the TTS cost (on
+  Kokoro: two model loads) and a second take that could differ from the first, so captions/media drifted from the voice.
+  `renderVideo` now takes `opts.audioBuffer` and the pipeline passes it. (If `audioBuffer` is omitted it falls back to
+  synthesizing, as before.)
+- **Exact timings from Kokoro.** `synthesizeKokoro` now also returns `timings: [{text,startSec,endSec}]` per streamed
+  sentence, measured on the PCM after trimming leading/trailing silence (≈40ms head / 120ms tail kept; pauses *between*
+  sentences are preserved). `script/alignTimings.js` maps those onto every script word (pronunciation-dictionary
+  expansions like `ADHD` → `A D H D` are counted per word), then `distributeDurationsFromWordTimes` places each media
+  segment boundary in the middle of a real pause, and SRT sentence durations use the same word times. Any mismatch
+  (token count, last word past the audio end, tiny segment) returns `null` and the old proportional estimate is used —
+  also for msedge-tts, which provides no timings. Because Kokoro trims its own silence, the pipeline skips
+  `trimSilenceFromAudio` for it (a second trim could shift the timings).
+- **Captions: ≤2 lines per page + current word highlighted.** `rendering/captions.js` (pure) builds a per-segment ASS file
+  (one `Dialogue` per word state, current word gold, pages of at most 2 balanced lines, bottom-centre) rendered with
+  ffmpeg's `ass` filter + `fontsdir=public/fonts`. Why ASS and not per-word `drawtext`: drawtext aligns each string by
+  its own glyph extents, so a lone word sits a few pixels off the full line; libass lays the whole line out once.
+  `ASS_FONT_SCALE = 1.164` (libass sizes by cell height, drawtext by em) was calibrated against real frames: ASS text
+  is within ~1% of the old drawtext width at the same `fontSize`. Segments get `words:[{text,start,end}]` (absolute
+  seconds) when timings are exact, otherwise per-word times are estimated from character length.
+- **Colour grade + crossfade.** A mild `eq` grade (contrast 1.05, saturation 0.93, gamma 0.98) on the background before
+  captions, and a 0.35s crossfade: each segment saves its last background-only frame (`split` + `select` → one JPEG via
+  `-update 1`) and the next segment overlays it with `fade=…alpha=1`. `xfade` is not used — the bundled ffmpeg is old.
+- **Encode:** on the GitHub Actions worker `-crf 20 -preset fast` (was default crf 23 / veryfast); everywhere else the
+  previous settings are kept (Render reads the whole output into RAM, so the file must not grow there). Every piece
+  (cover included) uses the same x264 args, because `concat -c copy` needs identical SPS/PPS. Final mux adds
+  `-movflags +faststart`. Narration gets an 80Hz high-pass (`buildFinalAudioFilter({highpassHz})`, default 0 so existing
+  callers/tests are unchanged). Kokoro defaults to `fp32` when `GITHUB_ACTIONS=true` (q8 elsewhere).
+- **Fallbacks (the bundled ffmpeg could not be tested here).** Each segment is rendered with all enabled features; on
+  failure `buildFeatureTiers` retries with smaller subsets (dropping `ass` first, then `xfade`, then `grade`) down to the
+  exact old graph, and a feature that failed stays off for the rest of that render. A warning
+  `render: بهبودهایِ تصویر تا آخرِ این رندر محدود شد (ass=… grade=… xfade=…)` in the logs says which survived —
+  **check the first worker run's log for it.**
+- **Bug fixed on the way:** the `loop` filter for clips shorter than their segment was appended *after* the `[v0]` label
+  (`…[v0],loop=…`), which ffmpeg rejects ("unlabeled input pad") — any clip shorter than its segment would have failed
+  the render. It is now inside the chain, before `[v0]`.
+- **Script prompt:** new rule — sentences under ~22 words (captions must fit 2 lines; Kokoro cuts at ~510 tokens).
+Verified here with ffmpeg 6.1 (real renders of 1280×720 and 720×1280, frames inspected; simulated missing filters for each
+fallback tier) and unit tests. **Not verified:** the bundled `@ffmpeg-installer/ffmpeg` build (libass/fontconfig, `fade`
+alpha, `select`), real `kokoro-js` chunking (`stream()` text may split differently than assumed — mismatch just falls back
+to estimation), and a real Render/worker run.
+Files (new): `rendering/captions.js`, `rendering/videoQuality.js`, `script/alignTimings.js`, `tests/captions.test.mjs`,
+`tests/videoQuality.test.mjs`, `tests/alignTimings.test.mjs`, `tests/exactTimings.test.mjs`,
+`tests/audioFilter.highpass.test.mjs`. Files (modified): `rendering/index.js`, `rendering/audioFilter.js`, `pipeline.js`,
+`providers/kokoro.js`, `script/index.js`, `tests/kokoro.test.mjs`.
 
 ### 2026-12-19 — Text-to-speech now uses Kokoro (local, free, no key); msedge-tts stays as the fallback
 Request: "use Kokoro for text-to-speech." Why it fits: `msedge-tts` is an unofficial, reverse-engineered client that
