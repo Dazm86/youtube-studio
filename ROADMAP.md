@@ -187,8 +187,11 @@ allow it on Render despite the 512MB limit — risky), `KOKORO_DTYPE`
 (`q8` default ≈ 92MB model; `fp32` ≈ 326MB, best quality, slower; also
 `fp16`/`q4`/`q4f16`) *(all optional, 2026-12-19 — Kokoro needs no API key.
 Only the worker/GitHub Actions side normally matters; nothing to add on Render
-unless you want to override the default. Since 2026-12-20 `KOKORO_DTYPE` defaults
-to `fp32` when `GITHUB_ACTIONS=true`.)*
+unless you want to override the default. `KOKORO_DTYPE` defaults to `q8` everywhere —
+the 2026-12-20 `fp32`-on-Actions default was reverted the same day, see changelog.)*
+
+`KOKORO_GEN_TIMEOUT_SEC` (default `480`, min `30`) — max time for Kokoro to *generate*
+the audio before it is abandoned and the router falls back to msedge-tts *(optional, 2026-12-20)*.
 
 `VIDEO_ENHANCE` (`off` = disable the colour grade, crossfade and ASS captions
 all at once), `VIDEO_GRADE` (`off`), `VIDEO_CROSSFADE_SEC` (`0` = off, default
@@ -441,6 +444,19 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-20 (b) — Worker run died after 25 min at "building audio": Kokoro fp32 on Actions was too slow, and generation had no timeout
+Report: `render_video` job sat at "مرحله ۱ از ۵: در حال ساخت صدا..." (progress 2) until `PIPELINE_TIMEOUT_MS` (25 min) killed it.
+Cause (from the log: load did not time out — it has a 3-min cap — so generation was the slow part): my earlier change made
+`fp32` the default dtype on GitHub Actions; on the runner's 2 CPU cores fp32 inference of a ~8-minute script is several times slower than q8,
+and `synthesizeKokoro` had no cap on generation time, so nothing fell back to msedge-tts.
+- `resolveDtype` → `q8` everywhere again (`KOKORO_DTYPE=fp32` still works if set explicitly).
+- New generation cap `KOKORO_GEN_TIMEOUT_SEC` (default 480 s): the stream is consumed manually, each `next()` is raced against the remaining
+  time; on timeout it throws → router falls back to msedge-tts; the orphan iterator is `return()`-ed.
+- Progress line every 10 sentences in the log (`kokoro: N جمله، X ث صدا، Y ث سپری شده`) — next time the log shows how fast it really is.
+Tests: `tests/kokoro.test.mjs` 23 pass (new: gen-timeout resolver, hanging stream → rejects).
+Not verified: real speed of q8 on the Actions runner (the new log lines will show it).
+Files (modified): `providers/kokoro.js`, `tests/kokoro.test.mjs`.
 
 ### 2026-12-20 — Trend Finder: every scan now saves at least one topic + 4 new signals (autocomplete, outliers, own-performance feedback, title angles)
 Request: "all 9" of the suggestions for making each scan pick at least one topic. Root cause found first: the selection bar was

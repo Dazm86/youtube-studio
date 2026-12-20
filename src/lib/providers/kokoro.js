@@ -33,6 +33,15 @@ const VALID_DTYPES = new Set(["fp32", "fp16", "q8", "q4", "q4f16"]);
 const DEFAULT_DTYPE = "q8";
 const DEFAULT_SAMPLE_RATE = 24000;
 const LOAD_TIMEOUT_MS = 3 * 60 * 1000;
+// ۲۰۲۶-۱۲-۲۰ — سقفِ زمانِ «تولیدِ صدا». قبلاً هیچ سقفی نبود و روی worker (CPUی
+// ضعیفِ GitHub Actions + مدلِ fp32) تولید ۲۵ دقیقه طول کشید و کلِ pipeline کشته شد.
+// حالا بعد از این مدت Kokoro کنار می‌ره و router می‌ره سراغِ msedge-tts.
+// KOKORO_GEN_TIMEOUT_SEC برنده‌ست (حداقل ۳۰ ثانیه).
+const DEFAULT_GEN_TIMEOUT_SEC = 8 * 60;
+export function resolveGenTimeoutMs(env = process.env) {
+  const n = Number(env.KOKORO_GEN_TIMEOUT_SEC);
+  return (Number.isFinite(n) && n >= 30 ? n : DEFAULT_GEN_TIMEOUT_SEC) * 1000;
+}
 const MP3_BITRATE = "96k";
 const MP3_ENCODE_TIMEOUT_MS = 2 * 60 * 1000;
 
@@ -76,14 +85,13 @@ export function kokoroSkipReason(env = process.env) {
   return null;
 }
 
-// ۲۰۲۶-۱۲-۱۹ — روی worker (GitHub Actions، چند گیگ رم) مدلِ fp32 (~۳۲۵MB) رو
-// پیش‌فرض می‌گیریم: کیفیتِ صدا از q8 بهتره (نویزِ کوانتیزه‌ی کمتر) و رم مشکلی
-// نیست. جاهایِ دیگه (لوکال/Render با KOKORO_ALLOW_ON_RENDER) همون q8 سبک.
-// KOKORO_DTYPE همیشه برنده‌ست.
+// ۲۰۲۶-۱۲-۲۰ — پیش‌فرض همه‌جا q8 ـه. قبلاً روی GitHub Actions پیش‌فرض fp32 بود،
+// ولی fp32 روی CPUی ۲ هسته‌ایِ runner چند برابر کندتره و یک اسکریپتِ ۸ دقیقه‌ای
+// تولیدِ صدا رو تا سقفِ ۲۵ دقیقه‌ی pipeline کش داد. اگه کیفیتِ بیشتر خواستی
+// KOKORO_DTYPE=fp32 رو صریح بذار (و KOKORO_GEN_TIMEOUT_SEC رو هم بالا ببر).
 export function resolveDtype(env = process.env) {
   const wanted = String(env.KOKORO_DTYPE || "").trim().toLowerCase();
-  if (VALID_DTYPES.has(wanted)) return wanted;
-  return env.GITHUB_ACTIONS === "true" ? "fp32" : DEFAULT_DTYPE;
+  return VALID_DTYPES.has(wanted) ? wanted : DEFAULT_DTYPE;
 }
 
 // import با اسمِ متغیر + کامنتِ ignore تا bundlerِ Next (Turbopack/webpack)
@@ -338,14 +346,37 @@ export async function synthesizeKokoro({ text, voice }, opts = {}) {
       let sampleRate = DEFAULT_SAMPLE_RATE;
       // stream() خودش متن رو جمله‌به‌جمله می‌شکنه — generate() بالایِ ~۵۱۰ توکن
       // بی‌صدا truncate می‌کنه و یک اسکریپتِ کامل خیلی بلندتره.
-      for await (const chunk of tts.stream(input, { voice: resolvedVoice })) {
-        const raw = chunk?.audio;
-        const samples = raw?.audio ?? raw?.data;
-        if (!samples || typeof samples.length !== "number") {
-          throw new Error("خروجیِ Kokoro شکلِ ناشناخته‌ای داشت (RawAudio.audio پیدا نشد)");
+      // حلقه‌ی دستی (نه for-await) تا هر next() با زمانِ باقی‌مانده race بخوره؛
+      // اگه یک chunk گیر کنه یا کلِ تولید از سقف بگذره، خطا می‌دیم و fallback می‌شه.
+      const genMs = opts._genTimeoutMs || resolveGenTimeoutMs(env); // _genTimeoutMs فقط برایِ تست
+      const startedAt = Date.now();
+      const iterator = tts.stream(input, { voice: resolvedVoice })[Symbol.asyncIterator]();
+      let audioSec = 0;
+      try {
+        for (;;) {
+          const left = genMs - (Date.now() - startedAt);
+          if (left <= 0) throw new Error(`تولیدِ صدایِ Kokoro: timeout بعد از ${Math.round(genMs / 1000)} ثانیه`);
+          const step = await withTimeout(iterator.next(), left, "تولیدِ صدایِ Kokoro");
+          if (step.done) break;
+          const chunk = step.value;
+          const raw = chunk?.audio;
+          const samples = raw?.audio ?? raw?.data;
+          if (!samples || typeof samples.length !== "number") {
+            throw new Error("خروجیِ Kokoro شکلِ ناشناخته‌ای داشت (RawAudio.audio پیدا نشد)");
+          }
+          if (raw.sampling_rate) sampleRate = raw.sampling_rate;
+          pcmChunks.push({ text: String(chunk?.text ?? ""), pcm: float32ToPcm16(samples) });
+          audioSec += samples.length / sampleRate;
+          // لاگِ پیشرفت — اگه کند بود تو لاگِ worker معلومه چقدر جلو رفته
+          if (pcmChunks.length % 10 === 0) {
+            const el = (Date.now() - startedAt) / 1000;
+            console.log(`kokoro: ${pcmChunks.length} جمله، ${audioSec.toFixed(0)}ث صدا، ${el.toFixed(0)}ث سپری شده`);
+          }
         }
-        if (raw.sampling_rate) sampleRate = raw.sampling_rate;
-        pcmChunks.push({ text: String(chunk?.text ?? ""), pcm: float32ToPcm16(samples) });
+      } catch (genErr) {
+        // نذار iteratorِ یتیم تو پس‌زمینه CPU بخوره
+        Promise.resolve(iterator.return?.()).catch(() => {});
+        throw genErr;
       }
 
       if (pcmChunks.every((c) => c.pcm.length === 0)) throw new Error("Kokoro هیچ صدایی تولید نکرد");

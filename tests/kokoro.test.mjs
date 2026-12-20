@@ -21,6 +21,7 @@ import {
   checkKokoroAvailable,
   KOKORO_CALM_VOICE,
   resolveDtype,
+  resolveGenTimeoutMs,
   findSpeechBounds,
   trimAndTime,
 } from "../src/lib/providers/kokoro.js";
@@ -311,12 +312,13 @@ function pcmOf(parts, rate = 24000) {
   return Buffer.concat(bufs);
 }
 
-await test("resolveDtype: روی GitHub Actions پیش‌فرض fp32، جای دیگه q8، و KOKORO_DTYPE برنده‌ست", () => {
+await test("resolveDtype: پیش‌فرض همه‌جا (حتی GitHub Actions) q8 و KOKORO_DTYPE برنده‌ست", () => {
   assert.equal(resolveDtype({}), "q8");
-  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true" }), "fp32");
+  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true" }), "q8");
   assert.equal(resolveDtype({ GITHUB_ACTIONS: "true", KOKORO_DTYPE: "q8" }), "q8");
   assert.equal(resolveDtype({ KOKORO_DTYPE: "fp16" }), "fp16");
-  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true", KOKORO_DTYPE: "bogus" }), "fp32");
+  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true", KOKORO_DTYPE: "bogus" }), "q8");
+  assert.equal(resolveDtype({ GITHUB_ACTIONS: "true", KOKORO_DTYPE: "fp32" }), "fp32");
 });
 
 await test("findSpeechBounds: اولین/آخرین نمونه‌ی صدادار؛ سکوتِ کامل null", () => {
@@ -378,6 +380,34 @@ await test("synthesizeKokoro: timings با متنِ جمله‌ها برمی‌�
   assert.equal(r.timings[0].text, "One two.");
   assert.ok(r.timings[0].endSec <= r.timings[1].startSec);
   assert.ok(Math.abs(r.timings[1].endSec - 3) < 0.15, String(r.timings[1].endSec));
+});
+
+await test("resolveGenTimeoutMs: پیش‌فرض ۸ دقیقه، env برنده، کمتر از ۳۰ ثانیه نادیده", () => {
+  assert.equal(resolveGenTimeoutMs({}), 8 * 60 * 1000);
+  assert.equal(resolveGenTimeoutMs({ KOKORO_GEN_TIMEOUT_SEC: "120" }), 120000);
+  assert.equal(resolveGenTimeoutMs({ KOKORO_GEN_TIMEOUT_SEC: "5" }), 8 * 60 * 1000);
+});
+
+await test("synthesizeKokoro: تولیدِ گیرکرده/کند بعد از سقف خطا می‌ده (تا router بره سراغِ fallback)", async () => {
+  const mod = async () => ({
+    KokoroTTS: {
+      async from_pretrained() {
+        return {
+          model: { dispose: async () => {} },
+          async *stream() {
+            await new Promise(() => {}); // هیچ‌وقت چیزی نمی‌ده
+            yield null;
+          },
+        };
+      },
+    },
+  });
+  const t0 = Date.now();
+  await assert.rejects(
+    synthesizeKokoro({ text: "Hello there." }, { loadModule: mod, env: { ...OK_ENV, KOKORO_GEN_TIMEOUT_SEC: "30" }, ffmpegPath: "/nonexistent/ffmpeg", _genTimeoutMs: 150 }),
+    /timeout/
+  );
+  assert.ok(Date.now() - t0 < 5000);
 });
 
 console.log(`\n${passed} تست موفق${process.exitCode ? " — ولی بعضی‌ها FAIL شدن" : ""}`);
