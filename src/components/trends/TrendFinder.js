@@ -17,6 +17,8 @@ const STAGE_LABELS = {
   youtube: "یوتیوب",
   tiktok_reddit: "تیک‌تاک / ردیت",
   news: "اخبار",
+  autocomplete: "پیشنهادهای جست‌وجو",
+  outliers: "ویدیوهای outlier",
   ai_analyzer: "تحلیل‌گر هوش‌مصنوعی",
 };
 
@@ -27,6 +29,22 @@ const STATUS_TABS = [
   { key: "produced", label: "ساخته شده" },
   { key: "all", label: "همه" },
 ];
+
+// ۲۰۲۶-۱۲-۲۰ — سطحِ انتخابِ موضوع (از source_signals.selectionTier)
+const TIER_INFO = {
+  relaxed: { label: "آستانه‌ی آسان‌تر", hint: "امتیازش از آستانه‌ی عادی (۷۵) کمتره؛ چون اسکن موضوعِ واجدِ شرایط نداشت، آستانه کم شد." },
+  fallback: { label: "بهترینِ موجود", hint: "هیچ موضوعی به آستانه نرسید؛ این بهترینِ اسکن بود. قبل از تأیید دستی بررسی کن." },
+  evergreen: { label: "همیشه‌سبز", hint: "اسکن کاندیدِ قابلِ‌استفاده‌ای نداشت؛ این موضوع از seedهایی که کمتر پوشش داده شدن ساخته شد و امتیازِ ترند ندارد." },
+};
+
+function getSignals(t) {
+  const sig = t.source_signals;
+  if (!sig) return {};
+  if (typeof sig === "string") {
+    try { return JSON.parse(sig); } catch { return {}; }
+  }
+  return sig;
+}
 
 function scoreEmoji(total) {
   if (total >= 90) return "🔥";
@@ -200,6 +218,15 @@ export default function TrendFinder() {
         </button>
       </div>
 
+      {latestScan?.notes?.warnings?.length > 0 && (
+        <div className="rounded-lg border border-amber/40 bg-amber/10 text-sm p-3 mb-5 space-y-1">
+          <p className="font-semibold">⚠️ مشکل در منابعِ آخرین اسکن</p>
+          {latestScan.notes.warnings.map((w, i) => (
+            <p key={i} className="text-text-muted text-xs leading-relaxed">• {w.message}</p>
+          ))}
+        </div>
+      )}
+
       {scanning && (
         <div className="card mb-5">
           {scanEvents.length === 0 && <p className="text-sm text-text-muted">در حال شروع...</p>}
@@ -248,6 +275,9 @@ export default function TrendFinder() {
           {topics.map((t) => {
             const total = Math.round(Number(t.score_total));
             const isProducingThis = producingId === t.id;
+            const sig = getSignals(t);
+            const tier = TIER_INFO[sig.selectionTier];
+            const isEvergreen = sig.selectionTier === "evergreen";
             return (
               <div key={t.id} className="card">
                 <div className="flex items-start justify-between gap-3">
@@ -257,16 +287,52 @@ export default function TrendFinder() {
                     </h3>
                     {t.angle && <p className="text-sm text-text-muted mt-0.5">{t.angle}</p>}
                   </div>
-                  <span className={"shrink-0 " + scoreBadgeClass(total)}>{total}/۱۰۰</span>
+                  <span className={"shrink-0 " + (tier ? "badge-neutral" : scoreBadgeClass(total))}>
+                    {isEvergreen ? "بدون امتیاز" : `${total}/۱۰۰`}
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 mt-3">
-                  {CRITERIA.map((c) => (
-                    <div key={c.key} className="text-xs text-text-muted">
-                      {c.label}: <span className="text-text">{Math.round(Number(t[c.key] ?? 0))}</span>/{c.max}
-                    </div>
-                  ))}
-                </div>
+                {tier && (
+                  <p className="text-xs mt-2 text-amber">
+                    <span className="font-semibold">{tier.label}</span> — {tier.hint}
+                  </p>
+                )}
+
+                {!isEvergreen && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 mt-3">
+                    {CRITERIA.map((c) => (
+                      <div key={c.key} className="text-xs text-text-muted">
+                        {c.label}: <span className="text-text">{Math.round(Number(t[c.key] ?? 0))}</span>/{c.max}
+                      </div>
+                    ))}
+                    {sig.ownBoost > 0 && (
+                      <div className="text-xs text-text-muted col-span-2 sm:col-span-3">
+                        شباهت به ویدیوی موفقِ قبلی: <span className="text-text">+{sig.ownBoost}</span>
+                        {sig.ownBoostMatched ? ` («${sig.ownBoostMatched}»)` : ""}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {sig.outliers?.length > 0 && (
+                  <p className="text-xs text-teal mt-3">
+                    🚀 ویدیوی outlier: {sig.outliers[0].views?.toLocaleString("en-US")} بازدید روی کانالی با فقط{" "}
+                    {sig.outliers[0].subscribers?.toLocaleString("en-US")} سابسکرایبر ({sig.outliers[0].outlierRatio}×)
+                  </p>
+                )}
+
+                {sig.titleAngles?.length > 0 && (
+                  <div className="mt-3">
+                    <p className="text-xs text-text-muted mb-1">عنوان‌هایِ پیشنهادی:</p>
+                    <ul className="space-y-0.5">
+                      {sig.titleAngles.map((a, i) => (
+                        <li key={i} className="text-xs text-text" dir="ltr" style={{ textAlign: "left" }}>
+                          <span className="text-text-faint">{a.style}:</span> {a.title}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {t.reasoning && <p className="text-xs text-text-faint mt-3 leading-relaxed">{t.reasoning}</p>}
 

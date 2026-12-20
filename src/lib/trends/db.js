@@ -65,6 +65,8 @@ export async function ensureTrendsSchema() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
   `);
+  // ۲۰۲۶-۱۲-۲۰: یادداشتِ اسکن (سطحِ انتخاب، هشدارهایِ سلامتِ منابع) — ستونِ اختیاری
+  await client.query(`ALTER TABLE trend_scans ADD COLUMN IF NOT EXISTS notes JSONB;`);
   await client.query(`CREATE INDEX IF NOT EXISTS trend_topics_status_idx ON trend_topics(status);`);
   await client.query(`CREATE INDEX IF NOT EXISTS trend_topics_score_idx ON trend_topics(score_total DESC);`);
   schemaReady = true;
@@ -77,12 +79,12 @@ export async function createScanRow() {
   return rows[0].id;
 }
 
-export async function finishScanRow(scanId, { status, topicsFound = 0, candidatesConsidered = 0, error = null }) {
+export async function finishScanRow(scanId, { status, topicsFound = 0, candidatesConsidered = 0, error = null, notes = null }) {
   await getPool().query(
     `UPDATE trend_scans
-     SET status = $2, finished_at = now(), topics_found = $3, candidates_considered = $4, error = $5
+     SET status = $2, finished_at = now(), topics_found = $3, candidates_considered = $4, error = $5, notes = $6
      WHERE id = $1`,
-    [scanId, status, topicsFound, candidatesConsidered, error]
+    [scanId, status, topicsFound, candidatesConsidered, error, notes ? JSON.stringify(notes) : null]
   );
 }
 
@@ -115,6 +117,14 @@ export async function saveTrendTopics(scanId, topics) {
           news: t.signals?.news || [],
           youtubeTotalResults: t.youtubeTotalResults ?? null,
           topYoutubeVideos: (t.youtubeItems || []).slice(0, 3),
+          // ۲۰۲۶-۱۲-۲۰
+          autocomplete: t.signals?.autocomplete || [],
+          outliers: t.signals?.outliers || [],
+          titleAngles: t.titleAngles || [],
+          ownBoost: t.ownBoost || 0,
+          ownBoostMatched: t.ownBoostMatched || null,
+          selectionTier: t.selectionTier || 'normal',
+          thresholdUsed: t.thresholdUsed ?? null,
         }),
       ]
     );

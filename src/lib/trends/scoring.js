@@ -13,6 +13,8 @@
 // That's why competition rewards LOW saturation and freshness rewards a
 // RECENT rise rather than sustained high interest.
 
+import { outlierBonus } from './outliers.js';
+
 function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
 }
@@ -57,7 +59,9 @@ export function scoreViewGrowth(youtubeItems) {
   // 0 views/day -> 0; ~500/day -> ~18; 1500+/day -> 25 (niche-appropriate
   // scale, not mainstream-viral thresholds)
   const normalized = clamp(avgVelocity / 1500, 0, 1);
-  return Math.round(normalized * 25);
+  // ۲۰۲۶-۱۲-۲۰ — پاداشِ outlier (۰..۶): ویدیوی کانالِ کوچک با بازدیدِ چندبرابرِ اندازه‌ی
+  // کانال = خودِ موضوع جذابه. فقط وقتی subscribers معلوم باشه؛ بدونِ داده = ۰ (رفتارِ قبلی).
+  return Math.min(25, Math.round(normalized * 25) + outlierBonus(youtubeItems));
 }
 
 /**

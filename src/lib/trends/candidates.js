@@ -2,7 +2,9 @@ import { fetchRelatedQueries, fetchInterestOverTime } from './sources/googleTren
 import { fetchNicheHotPosts } from './sources/reddit.js';
 import { fetchNewsForKeyword } from './sources/news.js';
 import { fetchTikTokSignal } from './sources/tiktok.js';
-import { searchRecentVideos } from './sources/youtube.js';
+import { searchRecentVideos, fetchOutlierVideos } from './sources/youtube.js';
+import { fetchAutocomplete } from './sources/autocomplete.js';
+import { cleanVideoTitle } from './outliers.js';
 import { getSeedKeywords } from './seeds.js';
 import { scoreSearchGrowth, scoreViewGrowth, scoreFreshness, scoreCompetition } from './scoring.js';
 import { mapWithConcurrency } from './utils.js';
@@ -30,6 +32,10 @@ function cheapRankValue(entry) {
   for (const t of entry.signals.trendsRelated || []) v += Number(t.value) || 1;
   for (const r of entry.signals.reddit || []) v += (r.score || 0) / 20 + (r.numComments || 0) / 10;
   v += (entry.signals.news?.length || 0) * 5;
+  // ۲۰۲۶-۱۲-۲۰: autocomplete (تقاضایِ واقعیِ long-tail) و outlier (ویدیوی کوچک-کانال با
+  // بازدیدِ چندبرابر). outlier عمداً وزنِ بالا داره تا از سقفِ MAX_CANDIDATES جا نمونه.
+  for (const a of entry.signals.autocomplete || []) v += Math.max(1, 8 - (a.position || 0));
+  for (const o of entry.signals.outliers || []) v += Math.min(o.outlierRatio || 0, 50) * 3;
   return v;
 }
 
@@ -97,8 +103,72 @@ export async function collectInitialCandidates({ emit = () => {} } = {}) {
   });
   emit({ stage: 'news', status: 'done', count: candidateMap.size });
 
+  // ۲۰۲۶-۱۲-۲۰ — autocomplete: بدونِ سهمیه و مستقل از Google Trends
+  if (process.env.TREND_AUTOCOMPLETE !== 'false') {
+    emit({ stage: 'autocomplete', status: 'running', progress: `0/${seeds.length} seeds` });
+    const acResults = await mapWithConcurrency(seeds, CONCURRENCY, async (seed, i) => {
+      const items = await fetchAutocomplete(seed);
+      emit({ stage: 'autocomplete', status: 'running', progress: `${i + 1}/${seeds.length} seeds` });
+      return items;
+    });
+    seeds.forEach((seed, i) => {
+      acResults[i].forEach((text, position) => {
+        const key = normalize(text);
+        if (!key) return;
+        const entry = candidateMap.get(key) || { topic: text, seed, signals: {} };
+        entry.signals.autocomplete = entry.signals.autocomplete || [];
+        entry.signals.autocomplete.push({ fromSeed: seed, position });
+        candidateMap.set(key, entry);
+      });
+    });
+    emit({ stage: 'autocomplete', status: 'done', count: candidateMap.size });
+  }
+
+  // ۲۰۲۶-۱۲-۲۰ — outlierها: فقط چند seed در هر اسکن (هر کدوم ≈۱۰۲ واحدِ سهمیه‌ی
+  // یوتیوب)، با چرخشِ روزانه تا طی چند روز همه‌ی seedها نوبت بگیرن.
+  // TREND_OUTLIER_SEEDS=0 خاموشش می‌کنه.
+  const outlierSeedCount = Math.max(0, Number(process.env.TREND_OUTLIER_SEEDS ?? 2));
+  if (outlierSeedCount > 0 && process.env.YOUTUBE_API_KEY && seeds.length > 0) {
+    emit({ stage: 'outliers', status: 'running' });
+    const picked = pickRotatingSeeds(seeds, outlierSeedCount);
+    const outlierResults = await mapWithConcurrency(picked, 2, (seed) => fetchOutlierVideos(seed));
+    let added = 0;
+    picked.forEach((seed, i) => {
+      for (const o of outlierResults[i]) {
+        const topic = cleanVideoTitle(o.title);
+        const key = normalize(topic);
+        if (!key || topic.split(' ').length < 3) continue;
+        const entry = candidateMap.get(key) || { topic, seed, signals: {} };
+        entry.signals.outliers = entry.signals.outliers || [];
+        entry.signals.outliers.push({
+          videoId: o.videoId,
+          channelTitle: o.channelTitle,
+          views: o.views,
+          subscribers: o.subscribers,
+          outlierRatio: Math.round(o.outlierRatio * 10) / 10,
+        });
+        candidateMap.set(key, entry);
+        added++;
+      }
+    });
+    emit({ stage: 'outliers', status: 'done', count: added });
+  }
+
   const ranked = Array.from(candidateMap.values()).sort((a, b) => cheapRankValue(b) - cheapRankValue(a));
-  return ranked.slice(0, MAX_CANDIDATES);
+  const top = ranked.slice(0, MAX_CANDIDATES);
+  // ۲۰۲۶-۱۲-۲۰: برایِ هشدارِ سلامتِ منابع (health.js) — چند کاندید از خودِ Google Trends اومد
+  top.trendsRelatedCount = ranked.filter((e) => (e.signals.trendsRelated || []).length > 0).length;
+  top.seedCount = seeds.length;
+  return top;
+}
+
+/** n seed با چرخشِ روزانه (بدونِ تکرار) */
+export function pickRotatingSeeds(seeds, n, rotation = Math.floor(Date.now() / 86400000)) {
+  const len = seeds.length;
+  const count = Math.min(n, len);
+  const out = [];
+  for (let k = 0; k < count; k++) out.push(seeds[(rotation * count + k) % len]);
+  return [...new Set(out)];
 }
 
 /**
@@ -123,6 +193,7 @@ export async function enrichCandidatesWithDeepSignals(candidates, { emit = () =>
       interestSeries,
       youtubeItems: youtubeResult.items,
       youtubeTotalResults: youtubeResult.totalResults,
+      youtubeError: youtubeResult.error || null,
       scoreSearchGrowth: scoreSearchGrowth(interestSeries),
       scoreViewGrowth: scoreViewGrowth(youtubeResult.items),
       scoreFreshness: scoreFreshness(interestSeries),

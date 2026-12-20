@@ -66,6 +66,27 @@ a fix that assumes they don't exist:
   tells you what was lost. Don't add new filter options to the segment graph without
   keeping that ladder (`rendering/videoQuality.js: buildFeatureTiers`). Don't raise
   CRF quality on Render: the finished file is read fully into memory there.
+- **Trend scans always save ≥1 topic, but "relaxed / fallback / evergreen" topics are
+  lower-confidence (2026-12-20).** `trends/selection.js` tries the normal bar
+  (`TREND_MIN_SCORE` 75), then 65/55/45, then simply the best N, and `trends/index.js`
+  generates evergreen topics (`trends/evergreen.js`, score 0, no criteria) only if even
+  that is too weak. They are tagged (`selectionTier`) and shown with a badge in `/trends`;
+  **they still need manual approval** — nothing is auto-approved. When Google Trends *and*
+  YouTube both fail, every score is neutral and the ceiling is 57 (`NEUTRAL_SCORE_CEILING`
+  in `trends/health.js`), i.e. below 75 — this is exactly the "empty scan" case the ladder
+  exists for; the amber banner in `/trends` (`trend_scans.notes.warnings`) says which
+  source broke.
+- **YouTube quota: one scan ≈ 25 × `search.list` (100 units each) = ~2,500 units, and the
+  scan runs every 6 h ⇒ ≈ the whole 10,000/day quota.** The outlier step
+  (`TREND_OUTLIER_SEEDS`, default 2) adds ~204 more per scan (`search.list` +
+  `videos.list` + `channels.list` per seed) — if the dashboard shows 403 "quotaExceeded",
+  set `TREND_OUTLIER_SEEDS=0` first, then lower scan frequency. `health.js` turns a 403 into
+  a visible warning.
+- **`sources/autocomplete.js` uses `suggestqueries.google.com` (`client=firefox&ds=yt`) —
+  an unofficial, undocumented endpoint.** It can change or rate-limit without notice; it
+  never throws (returns `[]`) and `TREND_AUTOCOMPLETE=false` switches it off.
+- **"Own-performance boost" needs ≥1 video with retention data**
+  (`getTopPerformingVideos`: retention > 0 and views ≥ 10); with none it adds 0.
 - **`node --check somefile.js` is not a reliable syntax check for this
   codebase.** Discovered 2026-08-12: because these `.js` files use
   `import`/`export` without `"type": "module"` in package.json, plain
@@ -176,6 +197,16 @@ all at once), `VIDEO_GRADE` (`off`), `VIDEO_CROSSFADE_SEC` (`0` = off, default
 (default `80`, `0` = off) *(all optional, 2026-12-20 — emergency switches /
 tuning; defaults: worker `crf 20 / fast`, elsewhere the old crf 23 / veryfast.)*
 
+`TREND_MIN_SCORE` (default `75`, the normal bar), `TREND_MIN_TOPICS` (default
+`1` — every scan must save at least this many topics; `0` = old behaviour,
+may save nothing), `TREND_RELAX_STEP` (`10`), `TREND_FLOOR_SCORE` (`45`),
+`TREND_RELAXED_MAX` (`5`), `TREND_EVERGREEN_BELOW` (`40` — if even the best
+fallback topic scores below this, an evergreen topic is generated instead),
+`TREND_EVERGREEN` (`false` = never generate evergreen topics),
+`TREND_AUTOCOMPLETE` (`false` = skip YouTube autocomplete), `TREND_OUTLIER_SEEDS`
+(default `2` = seeds per scan that get an outlier search; `0` = off; each costs
+~102 YouTube-quota units) *(all optional, 2026-12-20 — Trend Finder tuning.)*
+
 ## Deployment workflow (Termux, Android)
 
 Development happens by receiving changed files from an AI assistant,
@@ -249,6 +280,7 @@ git push
 - **`providers/registry.js`** *(new, Phase 5)* — the known-service "dictionary": for each of Groq/OpenAI/Anthropic/ElevenLabs/Stability AI/Pexels/msedge-tts, its capabilities, a connectivity `detect(apiKey)` probe, and per-capability adapter functions (`text`/`image`/`video`/`audio`) with the actual `fetch()` calls. `detectService(apiKey)` runs every `detect()` in parallel and returns the first match (or `'unknown'`). Adding a new provider = one new entry here; nothing else needs to change. *2026-12-19: also holds the `kokoro` entry (default "audio" provider; key-less entries may now define an optional `check()` used by the `/providers` connectivity button).*
 - **`providers/kokoro.js`** *(new, 2026-12-19)* — Kokoro-82M text-to-speech via the `kokoro-js` npm package, in-process on CPU: `synthesizeKokoro()` (sentence-by-sentence `stream()` → PCM → MP3 via the bundled ffmpeg, WAV fallback; model disposed after every call; calls serialized), `checkKokoroAvailable()`, and the pure helpers (voice-name check, English-only check, Render/flag guard, PCM/WAV encoders) that `tests/kokoro.test.mjs` covers. English only; disabled on Render by default — see Known constraints. *2026-12-20: also returns per-sentence `timings` (PCM-trimmed) and defaults to `fp32` on the worker.*
 - **`rendering/captions.js`** *(new, 2026-12-20)* — pure caption logic (width table, wrap, balanced 2-line pages, per-word time estimation, ASS builder); `rendering/videoQuality.js` *(new)* — encoder settings, enhancement flags, grade filter, segment-graph composer and the fallback ladder; `script/alignTimings.js` *(new)* — Kokoro sentence timings → per-word times → media-segment durations (`buildExactTimings`). All three are dependency-free so their tests run with plain `node`.
+- **`trends/selection.js`** *(new, 2026-12-20)* — pure: `selectTopics()` dedupes, then picks by the threshold ladder (normal → relaxed 65/55/45 → best-N fallback → none) and tags each topic (`selectionTier`, `thresholdUsed`). `trends/health.js` — `assessSourceHealth()` turns "Trends/YouTube/AI/scoring failed or neutral" into warnings. `trends/evergreen.js` — least-covered seeds → AI (or template) evergreen topics. `trends/feedback.js` — `computeOwnPerformanceBoost` (+0..5 for topics similar to the channel's best videos). `trends/outliers.js` — small-channel/big-views outlier detection and the `outlierBonus` (0..6) added into `scoreViewGrowth`. `trends/titleAngles.js` — `sanitizeTitleAngles`. `trends/sources/autocomplete.js` — YouTube search suggestions. All dependency-free (tests run with plain `node`).
 - **`providers/router.js`** *(new, Phase 5)* — `generateText`/`fetchImages`/`fetchClips`/`synthesizeSpeech`: for each, loads the user's priority-ordered provider list for that task from the DB and tries them top-down, falling back to the next on any failure, throwing a clear aggregated Persian error only if all of them fail (or none are configured). *2026-08-10 fix: a rate-limit error (message contains "try again in Xs") no longer counts as an immediate failure — waits that long and retries the same provider (up to 2x) before falling through to the next provider or failing.*
 
 ### Components (`src/components/`)
@@ -409,6 +441,40 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-20 — Trend Finder: every scan now saves at least one topic + 4 new signals (autocomplete, outliers, own-performance feedback, title angles)
+Request: "all 9" of the suggestions for making each scan pick at least one topic. Root cause found first: the selection bar was
+a hard `TREND_MIN_SCORE` 75, but when Google Trends and the YouTube search both fail every score component is neutral and the
+maximum is 57 (12+10+7+8+20) — so a degraded scan could *never* pass and saved nothing; on top of that dedupe ran after the
+threshold, so a scan could also end up empty after dedupe.
+- **1. Threshold ladder** (`trends/selection.js`): dedupe first, then ≥`TREND_MIN_SCORE`; if fewer than `TREND_MIN_TOPICS` (1) →
+  relax by `TREND_RELAX_STEP` (10) down to `TREND_FLOOR_SCORE` (45), at most `TREND_RELAXED_MAX` topics; if still nothing → the best
+  topic(s) regardless of score. Tier + threshold used are stored per topic (`source_signals`) and per scan.
+- **2. Source-health warnings** (`trends/health.js`): the scan notices Google Trends returned nothing, YouTube failed (403 → quota
+  message), AI analysis fell back to the heuristic (`aiFallback`), or scores are stuck at the neutral ceiling; warnings go into
+  `trend_scans.notes` (new JSONB column, `ADD COLUMN IF NOT EXISTS`), the `warnings` stream stage, console, and the existing
+  `trend_scan_completed` activity message (no new event type).
+- **3. Evergreen fallback** (`trends/evergreen.js`): if even the fallback tier is weak (best < `TREND_EVERGREEN_BELOW` 40) or empty,
+  topics are generated from the least-covered seed keywords (AI, or templates if the AI fails), deduped against existing videos/topics,
+  tagged `selectionTier:'evergreen'`, score 0 and *no* criteria so they aren't mistaken for measured trends. `TREND_EVERGREEN=false` disables.
+- **4. UI** (`components/trends/TrendFinder.js`): amber warning banner for the latest scan, badges + hint per tier (relaxed / fallback /
+  evergreen), "بدون امتیاز" for evergreen. Approval stays manual.
+- **5. Dedupe before threshold** — see 1 (existing-title lookup is kept; now feeds `selectTopics`).
+- **6. YouTube autocomplete** (`sources/autocomplete.js`): suggestions per top seed feed `cheapRankValue` and the AI prompt.
+- **7. Outlier videos** (`sources/youtube.js: fetchOutlierVideos`, `outliers.js`): small channels (≤100k subs) with views ≥ 5× their
+  subscriber count (floor 1,000) in the last 90 days; boosts `scoreViewGrowth` by up to +6 (still capped at 25) and is listed in the UI.
+- **8. Own-performance feedback** (`feedback.js` + analyzer prompt): topics similar to the channel's best-retention videos get +0..5 and
+  the analyzer sees those titles as "what works for this channel".
+- **9. Title angles** (`analyzer.js`, `titleAngles.js`): the AI returns up to 3 {question/list/story} title ideas per topic, shown in the UI.
+Quota impact: see Known constraints — the outlier step adds ~204 units/scan (`TREND_OUTLIER_SEEDS=0` to disable).
+Verified: `tests/trendsSelection.test.mjs` (15) and `tests/trendsSignals.test.mjs` (9) pass with plain `node`; all earlier test files
+still pass; every changed `.js` passes `node --check` (via `.mjs` copy); `TrendFinder.js` parses with esbuild (JSX).
+**Not verified (needs the real deployment):** a real `runTrendScan` against DB/network, the real autocomplete endpoint's output, real
+YouTube `channels.list` outlier data, and the real JSON the AI returns for `titleAngles` (a bad shape just yields `[]`).
+Files (new): `trends/selection.js`, `trends/health.js`, `trends/evergreen.js`, `trends/feedback.js`, `trends/outliers.js`,
+`trends/titleAngles.js`, `trends/sources/autocomplete.js`, `tests/trendsSelection.test.mjs`, `tests/trendsSignals.test.mjs`.
+Files (modified): `trends/index.js`, `trends/candidates.js`, `trends/scoring.js`, `trends/analyzer.js`, `trends/db.js`,
+`trends/sources/youtube.js`, `components/trends/TrendFinder.js`.
 
 ### 2026-12-20 — Video quality pass: exact Kokoro timings, 2-line word-highlight captions, colour grade, crossfades, better encode; double TTS removed
 Request: "add all" of the video-quality suggestions. Several earlier suggestions (loudnorm, per-sentence footage matching,
