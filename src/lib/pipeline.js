@@ -169,7 +169,16 @@ async function notifyWebhook(event, details) {
 // (Groq/Pexels/msedge-tts/ffmpeg) قبل از یک اجرای واقعی. تایم‌اوتِ کلیِ
 // پایپ‌لاین (پایین‌تر) رویِ این مسیر اعمال نمی‌شه چون خودش قراره سریع
 // باشه.
-const PIPELINE_TIMEOUT_MS = 25 * 60 * 1000; // ۲۵ دقیقه — اگه یک اجرا گیر کنه، اجرای زمان‌بندی‌شده‌ی بعدی نامحدود بلاک نشه
+// ۲۰۲۶-۱۲-۲۱ — روی worker (GitHub Actions) سقف ۴۰ دقیقه‌ست (job خودش ۴۵ دقیقه‌ست)،
+// چون رندرِ ویدیوی ۸ دقیقه‌ای با Kokoro + گریدِ رنگ/کراس‌فید/زیرنویس روی CPUی ۲ هسته‌ای
+// به ۲۵ دقیقه رسید و pipeline درست وقتِ تنظیمِ تامبنیل کشته شد (ویدیو آپلود شده بود).
+// جای دیگه (Render، بدونِ worker) همون ۲۵ دقیقه. PIPELINE_TIMEOUT_MIN برنده‌ست (۵ تا ۴۳).
+export function resolvePipelineTimeoutMs(env = process.env) {
+  const n = Number(env.PIPELINE_TIMEOUT_MIN);
+  if (Number.isFinite(n) && n >= 5 && n <= 43) return n * 60 * 1000;
+  return (env.GITHUB_ACTIONS === "true" ? 40 : 25) * 60 * 1000;
+}
+const PIPELINE_TIMEOUT_MS = resolvePipelineTimeoutMs(); // اگه یک اجرا گیر کنه، اجرای زمان‌بندی‌شده‌ی بعدی نامحدود بلاک نشه
 
 export async function runPipeline(
   {
@@ -245,9 +254,13 @@ export async function runPipeline(
         needsReviewReasons: result.needsReviewReasons,
       },
     });
+    runLog.stages.totalMs = Date.now() - pipelineStartedAt;
+    console.log("pipeline: مدتِ مرحله‌ها (ms):", JSON.stringify(runLog.stages));
     return result;
   } catch (err) {
     runLog.stages.totalMs = Date.now() - pipelineStartedAt;
+    // مدتِ هر مرحله (ms) تو لاگِ worker هم بیاد تا معلوم شه وقت کجا رفته
+    console.warn("pipeline: مدتِ مرحله‌ها (ms):", JSON.stringify(runLog.stages));
     await notifyWebhook("pipeline_failed", {
       title: title || "(بدون عنوان)",
       error: err.message,

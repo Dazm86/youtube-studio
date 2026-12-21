@@ -190,6 +190,8 @@ Only the worker/GitHub Actions side normally matters; nothing to add on Render
 unless you want to override the default. `KOKORO_DTYPE` defaults to `q8` everywhere —
 the 2026-12-20 `fp32`-on-Actions default was reverted the same day, see changelog.)*
 
+`PIPELINE_TIMEOUT_MIN` (5–43; default 40 on GitHub Actions, 25 elsewhere) *(optional, 2026-12-21)*.
+
 `KOKORO_GEN_TIMEOUT_SEC` (default `480`, min `30`) — max time for Kokoro to *generate*
 the audio before it is abandoned and the router falls back to msedge-tts *(optional, 2026-12-20)*.
 
@@ -444,6 +446,18 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-21 — Worker job "failed" at 92% (thumbnail/captions step) because the 25-min pipeline cap hit; cap is now 40 min on the worker
+Report: render + upload finished, progress 92 ("تنظیم تامبنیل و زیرنویس"), then `پایپ‌لاین بیشتر از 25 دقیقه طول کشید` 2 s later.
+So the *whole* run was just over 25 min (Kokoro + the new grade/crossfade/caption encode on a 2-core runner) — not a hang. The YouTube upload had
+already happened, so the video is probably live even though the job is marked failed: **check YouTube Studio before re-running** (avoid duplicates).
+- `pipeline.js`: `resolvePipelineTimeoutMs()` — 40 min when `GITHUB_ACTIONS=true` (the Actions job itself allows 45), 25 min elsewhere;
+  `PIPELINE_TIMEOUT_MIN` (5–43) overrides.
+- Stage durations (`runLog.stages`: audio/media/render/upload/totalMs, ms) are now printed to the log on success *and* failure, so the next run
+  shows where the time goes (before this the numbers only went to the webhook).
+- If render dominates: set `VIDEO_PRESET=veryfast` and/or `VIDEO_CRF=23` (worker defaults are `fast` / 20), or `VIDEO_CROSSFADE_SEC=0`.
+Not verified: the actual per-stage split on the runner (no log of earlier stages was available).
+Files (modified): `lib/pipeline.js`.
 
 ### 2026-12-20 (b) — Worker run died after 25 min at "building audio": Kokoro fp32 on Actions was too slow, and generation had no timeout
 Report: `render_video` job sat at "مرحله ۱ از ۵: در حال ساخت صدا..." (progress 2) until `PIPELINE_TIMEOUT_MS` (25 min) killed it.
