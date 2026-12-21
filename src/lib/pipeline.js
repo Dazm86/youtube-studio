@@ -1,4 +1,5 @@
 import { google } from "googleapis";
+import { resolveCategoryId } from "./utils/youtubeCategory.js";
 import { Readable } from "stream";
 import fs from "fs";
 import fsp from "fs/promises";
@@ -495,7 +496,7 @@ async function runPipelineCore(
     // نمی‌شه.
     let visualKeywords = null;
     try {
-      visualKeywords = await extractVisualKeywordsForSegments(captions);
+      visualKeywords = await extractVisualKeywordsForSegments(captions, { topic: title, script });
     } catch (err) {
       console.error(
         `extractVisualKeywordsForSegments شکست خورد (${err.message}) — برمی‌گردیم به extractKeywords محلیِ قدیمی`
@@ -766,7 +767,7 @@ async function runPipelineCore(
   const uploadRes = await youtube.videos.insert({
     part: ["snippet", "status"],
     requestBody: {
-      snippet: { title: title || "بدون عنوان", description: finalDescription, tags },
+      snippet: { title: title || "بدون عنوان", description: finalDescription, tags, categoryId: resolveCategoryId() },
       status: {
         // این فیلد قبلاً اصلاً ست نمی‌شد — یعنی یوتیوب هر ویدیو رو
         // «نامشخص» می‌ذاشت و صاحبِ کانال مجبور بود دستی از استودیو

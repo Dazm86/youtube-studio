@@ -1,5 +1,10 @@
 import { spawn } from "child_process";
-import { buildFinalAudioFilter } from "./audioFilter.js";
+import {
+  buildFinalAudioFilter,
+  buildLoudnormFilter,
+  parseLoudnormStats,
+  resolveTargetLufs,
+} from "./audioFilter.js";
 import { parseQualityOutput, evaluateQuality } from "./qualityCheck.js";
 import fs from "fs";
 import fsp from "fs/promises";
@@ -98,6 +103,20 @@ async function runFfmpeg(args, { stdinData } = {}) {
     });
     if (stdinData) proc.stdin.write(stdinData);
     proc.stdin.end();
+  });
+}
+
+// مثلِ runFfmpeg ولی stderrِ اجرایِ موفق رو برمی‌گردونه (loudnorm آمار رو اونجا چاپ می‌کنه)
+async function runFfmpegStderr(args) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ffmpegPath, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    proc.stderr.on("data", (c) => (stderr += c.toString()));
+    proc.on("error", reject);
+    proc.on("close", (code) => {
+      if (code === 0) resolve(stderr);
+      else reject(new Error(`ffmpeg exit ${code}: ${stderr.slice(-500)}`));
+    });
   });
 }
 
@@ -646,10 +665,15 @@ async function renderVideo({
     // یک‌بار بدونِ اون دوباره تلاش می‌کنیم — تا هیچ رندری به‌خاطرِ این
     // قابلیتِ اضافی کلاً خراب نشه. DISABLE_LOUDNORM=true هم خاموشش می‌کنه.
     const totalDurationSec = hasBgm ? await probeDurationSec(concatOut) : 0;
-    const buildArgs = (normalize) => [
+    // بالاگذرِ ۸۰Hz رویِ روایت (AUDIO_HIGHPASS_HZ=0 خاموشش می‌کنه)
+    const envHp = process.env.AUDIO_HIGHPASS_HZ;
+    const highpassHz = envHp !== undefined && envHp !== "" && Number.isFinite(Number(envHp)) ? Number(envHp) : 80;
+    const wantNormalize = process.env.DISABLE_LOUDNORM !== "true";
+    const targetLufs = resolveTargetLufs();
+    const buildArgs = (normalize, loudnorm = null) => [
       ...finalArgs,
       "-filter_complex",
-      buildFinalAudioFilter({ hasBgm, bgmVolume, delayMs, totalDurationSec, normalize, highpassHz }),
+      buildFinalAudioFilter({ hasBgm, bgmVolume, delayMs, totalDurationSec, normalize, highpassHz, loudnorm }),
       "-map", "0:v",
       "-map", "[a]",
       "-c:v", "copy",
@@ -660,12 +684,34 @@ async function renderVideo({
       "-movflags", "+faststart",
       outputPath,
     ];
-    // بالاگذرِ ۸۰Hz رویِ روایت (AUDIO_HIGHPASS_HZ=0 خاموشش می‌کنه)
-    const envHp = process.env.AUDIO_HIGHPASS_HZ;
-    const highpassHz = envHp !== undefined && envHp !== "" && Number.isFinite(Number(envHp)) ? Number(envHp) : 80;
-    const wantNormalize = process.env.DISABLE_LOUDNORM !== "true";
+    // ۲۰۲۶-۱۲-۲۱ — گذرِ اندازه‌گیری (فقط صدا، خروجیِ null) برایِ loudnorm دو‌گذره.
+    // هر شکستی (ffmpegِ قدیمی، JSON نامعتبر، ورودیِ بی‌صدا) → null → تک‌گذره با همان هدف.
+    const measureLoudness = async () => {
+      try {
+        const out = await runFfmpegStderr([
+          ...finalArgs,
+          "-filter_complex",
+          buildFinalAudioFilter({
+            hasBgm, bgmVolume, delayMs, totalDurationSec, normalize: true, highpassHz,
+            loudnorm: buildLoudnormFilter({ target: targetLufs, print: true }),
+          }),
+          "-map", "[a]",
+          "-f", "null", "-",
+        ]);
+        return parseLoudnormStats(out);
+      } catch (err) {
+        console.warn("render: اندازه‌گیریِ بلندی شکست خورد، loudnorm تک‌گذره:", err.message.slice(0, 200));
+        return null;
+      }
+    };
     try {
-      await runFfmpeg(buildArgs(wantNormalize));
+      if (wantNormalize) {
+        const measured = await measureLoudness();
+        if (measured) console.log(`render: بلندیِ قبل از نرمال‌سازی ${measured.I} LUFS → هدف ${targetLufs}`);
+        await runFfmpeg(buildArgs(true, buildLoudnormFilter({ target: targetLufs, measured })));
+      } else {
+        await runFfmpeg(buildArgs(false));
+      }
     } catch (err) {
       if (!wantNormalize) throw err;
       console.error("render: loudnorm شکست خورد، بدونِ نرمال‌سازی دوباره تلاش می‌شه:", err.message);

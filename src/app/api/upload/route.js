@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveCategoryId } from "@/lib/utils/youtubeCategory.js";
 import { getAccessTokenFromRequest } from "@/lib/auth/requestToken";
 import { google } from "googleapis";
 import { Readable } from "stream";
@@ -57,6 +58,7 @@ export async function POST(req) {
           title,
           description,
           tags,
+          categoryId: resolveCategoryId(),
         },
         status: publishAt
           ? {

@@ -123,4 +123,17 @@ test("buildCaptionAss: عمودی (۷۲۰×۱۲۸۰، فونت ۴۴) هیچ خط
   assert.match(ass, /Style: Cap,DejaVu Sans,51,/); // 44 × 1.164 ≈ 51
 });
 
+test("buildCaptionAss: حاشیه‌ی پایین — عمودی ۲۲٪ (امنِ UIِ شورت)، افقی ۸٪، env برنده", () => {
+  const words = [{ word: "Hello", startSec: 0, endSec: 0.5 }, { word: "there", startSec: 0.5, endSec: 1 }];
+  const mv = (o) => {
+    const { ass } = buildCaptionAss({ words, durationSec: 1, fontsize: 44, ...o });
+    return Number(ass.match(/^Style: Cap,.*$/m)[0].split(",").slice(-2)[0]);
+  };
+  assert.equal(mv({ videoW: 720, videoH: 1280 }), Math.round(1280 * 0.22));
+  assert.equal(mv({ videoW: 1280, videoH: 720 }), Math.round(720 * 0.08));
+  process.env.CAPTION_MARGIN_PCT = "30";
+  assert.equal(mv({ videoW: 720, videoH: 1280 }), Math.round(1280 * 0.3));
+  delete process.env.CAPTION_MARGIN_PCT;
+});
+
 console.log(`\n${passed} تست موفق`);

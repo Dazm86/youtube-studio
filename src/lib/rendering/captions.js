@@ -197,7 +197,12 @@ export function buildCaptionAss({
     pages.push(group.length > 1 ? balanceWrap(texts, group.flat(), fontsize, maxW, group.length) : group);
   }
 
-  const marginV = Math.round(videoH * 0.08);
+  // ۲۰۲۶-۱۲-۲۱ — عمودی (شورت): ~۲۰٪ پایینِ صفحه زیرِ عنوان/نامِ کانال/دکمه‌هایِ
+  // یوتیوبه و زیرنویس رو می‌پوشونه → حاشیه‌ی پایین ۲۲٪ (قبلاً ۸٪ و تو ویدیوی واقعی
+  // ~۸۶٪ ارتفاع). افقی همون ۸٪. CAPTION_MARGIN_PCT (۲ تا ۴۰) برنده‌ست.
+  const envPct = Number(process.env.CAPTION_MARGIN_PCT);
+  const pct = Number.isFinite(envPct) && envPct >= 2 && envPct <= 40 ? envPct / 100 : videoH > videoW ? 0.22 : 0.08;
+  const marginV = Math.round(videoH * pct);
   const marginLR = Math.round(videoW * 0.04);
   const assSize = Math.round(fontsize * ASS_FONT_SCALE);
   const outline = Math.max(2, Math.round(fontsize / 16));

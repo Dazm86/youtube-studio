@@ -190,6 +190,8 @@ Only the worker/GitHub Actions side normally matters; nothing to add on Render
 unless you want to override the default. `KOKORO_DTYPE` defaults to `q8` everywhere —
 the 2026-12-20 `fp32`-on-Actions default was reverted the same day, see changelog.)*
 
+`AUDIO_TARGET_LUFS` (default `-14`, range -24…-9), `CAPTION_MARGIN_PCT` (default 22 portrait / 8 landscape), `YOUTUBE_CATEGORY_ID` (default `27` = Education) *(all optional, 2026-12-21)*.
+
 `PIPELINE_TIMEOUT_MIN` (5–43; default 40 on GitHub Actions, 25 elsewhere) *(optional, 2026-12-21)*.
 
 `KOKORO_GEN_TIMEOUT_SEC` (default `480`, min `30`) — max time for Kokoro to *generate*
@@ -446,6 +448,33 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-21 (b) — From a real Short review: Shorts-safe captions, two-pass loudness (-14 LUFS), YouTube category, better footage queries
+Request: "add all" after reviewing a real 41 s Short (frames + audio measured with ffmpeg). Findings → fixes:
+- **Captions sat at ~86 % of the frame height** — the bottom ~20 % of a Short is covered by YouTube's title/channel/buttons.
+  `captions.js`: bottom margin is now 22 % for portrait (8 % kept for landscape); `CAPTION_MARGIN_PCT` (2–40) overrides.
+- **Loudness was -20.5 LUFS** (target was -16; single-pass `loudnorm` undershoots on short files). `audioFilter.js` +
+  `rendering/index.js`: measure pass (`print_format=json`, audio only → `parseLoudnormStats`) then a second pass with `measured_*` +
+  `linear=true`; target is now **-14 LUFS** (`AUDIO_TARGET_LUFS`, -24…-9). Any failure of the measure pass → single-pass at the same
+  target; failure of loudnorm altogether → the old "no normalisation" retry (unchanged). Checked with real ffmpeg 6.1 on this video's audio:
+  lands at ≈ -14.8 LUFS / -1.3 dBTP (true-peak limit -1.5 costs the last ~0.8 dB).
+- **YouTube category** was never sent, so YouTube filed the video under *Gaming*. `utils/youtubeCategory.js` →
+  `snippet.categoryId` in `pipeline.js` and `api/upload/route.js`; default **27 (Education)**, `YOUTUBE_CATEGORY_ID` overrides
+  (26 = Howto & Style, 22 = People & Blogs).
+- **Irrelevant footage** (banknotes for "the part that changes", seedlings for "set a tiny intention", a trophy, a cheese jar, car buttons,
+  a "2021" calendar). Cause: segments are sentence *fragments* and the AI saw only the fragment, and had to invent an object for filler
+  lines. `visualKeywords.js`: prompt now gets the video title + the full script as context, must stay in the topic's visual world, answers
+  transition/filler lines with a calm neutral backdrop ("soft light bokeh", "calm water surface", …), and may not ask for money, calendars/
+  dates, logos, trophies, cars, packaging or posing people. `queryClean.js: sanitizeQueries` (pure) additionally strips those words and digits
+  and swaps too-short queries for a rotating calm backdrop.
+Not done / not verified: whether the stock provider actually returns good clips for the backdrop queries (needs a real run); title vs
+description mismatch (title about a to-do list, description about a year-end ritual) is only noted — not changed; true abstract/3D loops
+as a separate media source were discussed but not built.
+Verified: `tests/audioFilter.highpass.test.mjs` (loudnorm builders/parser), `tests/captions.test.mjs` (+margin test),
+`tests/queryClean.test.mjs` (new) and all earlier tests pass with plain `node`; changed `.js` files pass `node --check`.
+Files (new): `script/queryClean.js`, `utils/youtubeCategory.js`, `tests/queryClean.test.mjs`. Files (modified): `rendering/audioFilter.js`,
+`rendering/index.js`, `rendering/captions.js`, `script/visualKeywords.js`, `pipeline.js`, `app/api/upload/route.js`,
+`tests/audioFilter.highpass.test.mjs`, `tests/captions.test.mjs`.
 
 ### 2026-12-21 — Worker job "failed" at 92% (thumbnail/captions step) because the 25-min pipeline cap hit; cap is now 40 min on the worker
 Report: render + upload finished, progress 92 ("تنظیم تامبنیل و زیرنویس"), then `پایپ‌لاین بیشتر از 25 دقیقه طول کشید` 2 s later.
