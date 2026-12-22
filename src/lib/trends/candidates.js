@@ -8,6 +8,10 @@ import { cleanVideoTitle } from './outliers.js';
 import { getSeedKeywords } from './seeds.js';
 import { scoreSearchGrowth, scoreViewGrowth, scoreFreshness, scoreCompetition } from './scoring.js';
 import { mapWithConcurrency } from './utils.js';
+import { apifyConfig, apifyTrends, normalizeTerm } from './sources/apifyTrends.js';
+
+// import تنبل: db.js به pg وابسته‌ست و تست‌هایِ این فایل باید بدونِ node_modules اجرا بشن
+const loadApifyStore = async () => (await import('./db.js')).apifyStore;
 
 const MAX_CANDIDATES = Number(process.env.TREND_MAX_CANDIDATES || 25);
 // Every external source already degrades to an empty/neutral result on its
@@ -57,6 +61,23 @@ export async function collectInitialCandidates({ emit = () => {} } = {}) {
     emit({ stage: 'google_trends', status: 'running', progress: `${i + 1}/${seeds.length} seeds` });
     return result;
   });
+  // ۲۰۲۶-۱۲-۲۲ — مسیرِ مستقیم برایِ *همه‌ی* seedها خالی برگشت → Apify (کشِ ۷ روزه)
+  let apifyNote = null;
+  const apify = apifyConfig();
+  if (apify.enabled && trendsResults.every((r) => r.rising.length === 0 && r.top.length === 0)) {
+    const res = await apifyTrends(seeds, {
+      kind: 'related',
+      config: apify,
+      store: await loadApifyStore(),
+      onPoll: (sec) => emit({ stage: 'google_trends', status: 'running', progress: `Apify ${sec}s` }),
+    });
+    apifyNote = res.note;
+    seeds.forEach((seed, i) => {
+      const data = res.results.get(normalizeTerm(seed));
+      if (data) trendsResults[i] = { rising: data.rising, top: data.top };
+    });
+    console.log(`trend scan: Apify (seed): ${res.fetched} تازه، ${res.cached} از کش`);
+  }
   seeds.forEach((seed, i) => {
     const { rising, top } = trendsResults[i];
     for (const r of [...rising, ...top.slice(0, 5)]) {
@@ -159,6 +180,7 @@ export async function collectInitialCandidates({ emit = () => {} } = {}) {
   // ۲۰۲۶-۱۲-۲۰: برایِ هشدارِ سلامتِ منابع (health.js) — چند کاندید از خودِ Google Trends اومد
   top.trendsRelatedCount = ranked.filter((e) => (e.signals.trendsRelated || []).length > 0).length;
   top.seedCount = seeds.length;
+  top.apifyNote = apifyNote;
   return top;
 }
 
@@ -201,5 +223,28 @@ export async function enrichCandidatesWithDeepSignals(candidates, { emit = () =>
     };
   });
   emit({ stage: 'youtube', status: 'done', count: enriched.length });
+
+  // ۲۰۲۶-۱۲-۲۲ — کاندیدهایی که روندِ مستقیم نگرفتن (به ترتیبِ رتبه) → Apify.
+  // اول کش؛ برایِ تازه‌ها سقفِ روزانه (۱۰) اعمال می‌شه.
+  const apify = apifyConfig();
+  const missing = enriched.filter((c) => !c.interestSeries || c.interestSeries.length < 6);
+  if (apify.enabled && missing.length > 0) {
+    const res = await apifyTrends(missing.map((c) => c.topic), {
+      kind: 'interest',
+      config: apify,
+      store: await loadApifyStore(),
+      onPoll: (sec) => emit({ stage: 'google_trends', status: 'running', progress: `Apify ${sec}s` }),
+    });
+    for (const c of missing) {
+      const series = res.results.get(normalizeTerm(c.topic))?.series;
+      if (!series || series.length < 6) continue;
+      c.interestSeries = series;
+      c.scoreSearchGrowth = scoreSearchGrowth(series);
+      c.scoreFreshness = scoreFreshness(series);
+    }
+    enriched.apifyNote = res.note;
+    console.log(`trend scan: Apify (روند): ${res.fetched} تازه، ${res.cached} از کش`);
+  }
+  emit({ stage: 'google_trends', status: 'done' });
   return enriched;
 }

@@ -69,6 +69,20 @@ export async function ensureTrendsSchema() {
   await client.query(`ALTER TABLE trend_scans ADD COLUMN IF NOT EXISTS notes JSONB;`);
   await client.query(`CREATE INDEX IF NOT EXISTS trend_topics_status_idx ON trend_topics(status);`);
   await client.query(`CREATE INDEX IF NOT EXISTS trend_topics_score_idx ON trend_topics(score_total DESC);`);
+  // ۲۰۲۶-۱۲-۲۲ — کش و شمارنده‌ی مصرفِ Apify (sources/apifyTrends.js)
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS trend_apify_cache (
+      term TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      fetched_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS trend_apify_usage (
+      day DATE NOT NULL,
+      kind TEXT NOT NULL,
+      results INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, kind)
+    );
+  `);
   schemaReady = true;
 }
 
@@ -194,3 +208,36 @@ export async function markTrendTopicProduced(id, videoId) {
   );
   return rows[0] || null;
 }
+
+export const apifyStore = {
+  async getCached(terms) {
+    await ensureTrendsSchema();
+    const { rows } = await getPool().query('SELECT term, data, fetched_at FROM trend_apify_cache WHERE term = ANY($1)', [terms]);
+    return new Map(rows.map((r) => [r.term, { data: r.data, fetchedAt: r.fetched_at }]));
+  },
+  async putCached(term, data, now) {
+    await getPool().query(
+      `INSERT INTO trend_apify_cache (term, data, fetched_at) VALUES ($1, $2, $3)
+       ON CONFLICT (term) DO UPDATE SET data = EXCLUDED.data, fetched_at = EXCLUDED.fetched_at`,
+      [term, JSON.stringify(data), now]
+    );
+  },
+  async getUsage(now) {
+    await ensureTrendsSchema();
+    const day = now.toISOString().slice(0, 10);
+    const { rows } = await getPool().query(
+      `SELECT COALESCE(SUM(results), 0)::int AS month,
+              COALESCE(SUM(results) FILTER (WHERE day = $1::date AND kind = 'interest'), 0)::int AS today
+         FROM trend_apify_usage WHERE day >= date_trunc('month', $1::date) AND day <= $1::date`,
+      [day]
+    );
+    return rows[0];
+  },
+  async addUsage(kind, n, now) {
+    await getPool().query(
+      `INSERT INTO trend_apify_usage (day, kind, results) VALUES ($1, $2, $3)
+       ON CONFLICT (day, kind) DO UPDATE SET results = trend_apify_usage.results + EXCLUDED.results`,
+      [now.toISOString().slice(0, 10), kind, n]
+    );
+  },
+};

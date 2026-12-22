@@ -91,6 +91,9 @@ export async function runTrendScan({ emit = () => {} } = {}) {
       youtubeError: analyzed.find((c) => c.youtubeError && c.youtubeError !== 'YOUTUBE_API_KEY not set')?.youtubeError || null,
       minScore: MIN_SCORE,
     });
+    for (const message of new Set([initialCandidates.apifyNote, enriched.apifyNote].filter(Boolean))) {
+      health.warnings.push({ source: 'apify', level: 'warn', message });
+    }
     if (health.warnings.length > 0) {
       emit({ stage: 'warnings', warnings: health.warnings });
       for (const w of health.warnings) console.warn(`trend scan ⚠️ [${w.source}] ${w.message}`);

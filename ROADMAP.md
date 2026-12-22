@@ -76,12 +76,11 @@ a fix that assumes they don't exist:
   in `trends/health.js`), i.e. below 75 — this is exactly the "empty scan" case the ladder
   exists for; the amber banner in `/trends` (`trend_scans.notes.warnings`) says which
   source broke.
-- **YouTube quota: one scan ≈ 25 × `search.list` (100 units each) = ~2,500 units, and the
-  scan runs every 6 h ⇒ ≈ the whole 10,000/day quota.** The outlier step
-  (`TREND_OUTLIER_SEEDS`, default 2) adds ~204 more per scan (`search.list` +
-  `videos.list` + `channels.list` per seed) — if the dashboard shows 403 "quotaExceeded",
-  set `TREND_OUTLIER_SEEDS=0` first, then lower scan frequency. `health.js` turns a 403 into
-  a visible warning.
+- **YouTube quota (corrected 2026-12-22 from Google's quota page): `search.list` and `videos.insert` each have their own bucket of 100
+  calls/day; everything else shares 10,000 units.** A scan uses ~1 `search.list` per candidate (`TREND_MAX_CANDIDATES`, 25) plus one per
+  outlier seed (2), so 4 scans/day (≈108) exceed the bucket — uploads are NOT affected. Recommended:
+  `TREND_MAX_CANDIDATES=10`, `TREND_SCAN_MIN_HOURS=12`, `TREND_OUTLIER_SEEDS=1` (≈22 searches/day). The "100 units per search / shares the
+  upload quota" figures in the 2026-12-20 changelog entry are outdated.
 - **`sources/autocomplete.js` uses `suggestqueries.google.com` (`client=firefox&ds=yt`) —
   an unofficial, undocumented endpoint.** It can change or rate-limit without notice; it
   never throws (returns `[]`) and `TREND_AUTOCOMPLETE=false` switches it off.
@@ -448,6 +447,23 @@ git push
 ## Changelog
 
 Newest first. Add new entries above the top one — date, what, why, files.
+
+### 2026-12-22 (b) — Google Trends fallback through Apify, with cache and a hard budget
+Request: the direct Google Trends calls fail on Render's IP; use the user's Apify token (free $5/month; actor listed "from $3 / 1,000 results").
+- New `trends/sources/apifyTrends.js` (dependency-free): used **only when the direct call yields nothing** — seeds' related/rising queries
+  when *all* seeds come back empty, and interest-over-time for candidates without a series (rank order). One batched run per call; started
+  async, polled, aborted after 7 min, partial dataset still read; `maxItems` + `maxTotalChargeUsd` cap each run.
+- Budget: interest ≤ 10 terms/day, everything ≤ 1,200 terms/calendar month; cache 72 h (interest) / 7 days (seeds) in `trend_apify_cache`,
+  usage in `trend_apify_usage` (both created by `ensureTrendsSchema`). A 401/402 start refunds the reservation. Failures never stop a scan;
+  they show as an `apify` warning in the `/trends` banner.
+- Env: `APIFY_TOKEN` (required to enable; Render env only), `APIFY_TRENDS_ACTOR` (`apify/google-trends-scraper`), `APIFY_TRENDS_GEO` (`US`),
+  `APIFY_TRENDS_MONTHLY_CAP` (1200), `APIFY_TRENDS_DAILY_CAP` (10).
+- `health.js`: the YouTube 403 message now states the current search quota (100 calls/day).
+Verified: `tests/apifyTrends.test.mjs` (7, fake fetch + in-memory store) and all other tests; `node --check`.
+**Not verified:** a real Apify call (input fields and output keys were taken from the actor's public page), the real price per term on the
+free plan, run duration, and the Postgres tables. Check the first run's cost in Apify Console → Runs.
+Files (new): `trends/sources/apifyTrends.js`, `tests/apifyTrends.test.mjs`. Files (modified): `trends/candidates.js`, `trends/index.js`,
+`trends/db.js`, `trends/health.js`.
 
 ### 2026-12-22 — Second Short review: Maya to bottom-left at a fixed size, full-frame clips, cleaner caption breaks, softer highlights, loudness safety pass, calmer footage
 Request: "put Maya bottom-left, make sure she is the same size across image transitions, and do the 5 fixes" (from a half-second frame review).

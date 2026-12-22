@@ -56,7 +56,7 @@ export function assessSourceHealth(enriched, { hasYoutubeKey, seedCount = 0, tre
         source: "youtube",
         level: "warn",
         message: quota
-          ? "یوتیوب خطای 403 داد — احتمالاً سهمیه‌ی روزانه‌ی YouTube Data API تموم شده (هر search.list = ۱۰۰ واحد از ۱۰٬۰۰۰). امتیازِ «رشدِ بازدید» و «رقابت» خنثی شد."
+          ? "یوتیوب خطای 403 داد — احتمالاً سهمیه‌ی روزانه‌ی جستجویِ YouTube Data API (search.list: ۱۰۰ درخواست در روز) تموم شده. امتیازِ «رشدِ بازدید» و «رقابت» خنثی شد."
           : `یوتیوب برایِ بیشترِ کاندیدها جواب نداد${youtubeError ? ` (${youtubeError})` : ""}: امتیازِ «رشدِ بازدید» و «رقابت» خنثی شد.`,
       });
     }
