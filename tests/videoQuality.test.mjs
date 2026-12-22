@@ -76,7 +76,7 @@ test("composeSegmentGraph: گرید → اسنپ‌شات → کراس‌فید 
     mayaFilter: "[v1][m]overlay=0:0[v2]",
   });
   const f = g.filter;
-  assert.match(f, /\[v0\]eq=contrast=1\.05:saturation=0\.93:gamma=0\.98\[vg\]/);
+  assert.match(f, /\[v0\]eq=contrast=1\.05:saturation=0\.93:gamma=0\.98,curves=all='0\/0 0\.6\/0\.6 1\/0\.88'\[vg\]/);
   assert.match(f, /\[vg\]split=2\[bgmain\]\[bgsnap\]/);
   assert.match(f, /\[bgsnap\]select='gte\(t,3\.700\)'\[snap\]/);
   assert.match(f, /\[5:v\]format=yuva420p,fade=t=out:st=0:d=0\.350:alpha=1\[xprev\]/);

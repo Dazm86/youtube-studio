@@ -76,3 +76,30 @@ test("اسکریپتِ خالی یا بدونِ chunk → null", () => {
 });
 
 console.log(`\n${passed} تست موفق`);
+
+// ---- ۲۰۲۶-۱۲-۲۱: مرزِ بخش‌ها به نقطه‌گذاری می‌چسبه، با کلمه‌ی معلق تموم نمی‌شه ----
+import { computeSegmentStarts, rangesFromStarts, boundaryScore } from "../src/lib/script/segmentBoundaries.js";
+import { distributeDurations } from "../src/lib/script/timing.js";
+{
+  const text = "You feel stressed and tired. Okay, here's the part that changes everything for you. Take one slow breath in, and let it go. Notice the tension melt. I used to skip this, and it changed my whole day. Tell me below, and hit follow for more quick calm tools.";
+  const words = text.split(/\s+/);
+  const base = computeSegmentStarts(words, 5, { window: 0 });
+  const snapped = computeSegmentStarts(words, 5);
+  const endsDangling = (starts) => starts.slice(1).filter((p) => boundaryScore(words, p) < 0).length;
+  assert.ok(endsDangling(snapped) <= endsDangling(base), "snapping نباید بدتر کنه");
+  assert.equal(endsDangling(snapped), 0);
+  assert.equal(snapped.length, 5);
+  assert.equal(snapped[0], 0);
+  for (let i = 1; i < 5; i++) assert.ok(snapped[i] > snapped[i - 1]);
+  // پوششِ کامل: هیچ کلمه‌ای گم/تکراری نمی‌شه
+  const r = distributeDurations(text, 5, 30);
+  assert.equal(r.captions.join(" "), words.join(" "));
+  assert.equal(r.durations.length, 5);
+  assert.ok(Math.abs(r.durations.reduce((a, b) => a + b, 0) - 30) < 1e-9);
+  // مرزها نسبت به تقسیمِ هم‌اندازه حداکثر ۳ کلمه جابه‌جا شدن
+  snapped.forEach((p, i) => assert.ok(Math.abs(p - base[i]) <= 3));
+  // کلمه‌ی کمتر از بخش → رفتارِ قبلی (بدونِ خطا)
+  assert.deepEqual(computeSegmentStarts(["a", "b"], 5).filter((v) => v === -1).length > 0, true);
+  assert.deepEqual(rangesFromStarts([0, 3], 6), [[0, 2], [3, 5]]);
+  console.log("segmentBoundaries: همه‌ی چک‌ها موفق");
+}

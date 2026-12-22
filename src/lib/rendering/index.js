@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import {
   buildFinalAudioFilter,
   buildLoudnormFilter,
+  buildCorrectionFilter,
   parseLoudnormStats,
   resolveTargetLufs,
 } from "./audioFilter.js";
@@ -138,7 +139,13 @@ async function runFfmpegStderr(args) {
 // (۲۰۲۶-۱۲-۱۹ فیکس: قبلاً ",loop=…" بعد از [v0] چسبونده می‌شد؛ ffmpeg اون رو یک
 // فیلترِ بی‌ورودی می‌دید و با «Cannot find a matching stream for unlabeled input pad
 // loop» رندر رو می‌شکست — هر وقت کلیپ کوتاه‌تر از سگمنت بود.)
-function buildScaleFilter(targetW, targetH, extra = "") {
+// cover=true (کلیپ‌هایِ ویدیویی): ۲۰۲۶-۱۲-۲۱ — قابِ کامل رو پر می‌کنه (increase + crop) به‌جایِ
+// contain+pad؛ در ویدیوی واقعی کلیپی که نسبتش کمی باریک‌تر بود نوارِ مشکیِ ~۲۲px چپ/راست می‌گرفت.
+// فقط چند درصدِ لبه‌ها بریده می‌شه. عکسِ کاور (buildScaleFilter بدونِ cover) همون contain می‌مونه.
+function buildScaleFilter(targetW, targetH, extra = "", { cover = false } = {}) {
+  if (cover) {
+    return `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}${extra}[v0]`;
+  }
   return `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:color=black@1${extra}[v0]`;
 }
 
@@ -198,23 +205,47 @@ function buildCaptionFilter(captionLine, videoW, videoH, fontPath, fontsize, lin
   return `[${inLabel}]drawtext=fontfile=${fontPath}:text='${wrappedText}':fontsize=${fontsize}:fontcolor=white:borderw=3:bordercolor=black@0.8:x=${xExpr}:y=${yExpr}:line_spacing=8[v1]`;
 }
 
-// موقعیت/اندازه‌ی اورلیِ مایا — فیکسِ ۲۰۲۶-۰۸-۲۲: قبلاً پایینِ‌وسط،
-// scale=۰.۳۵×min(W,H) بود. محاسبه‌ی دستی نشون داد این دقیقاً تو همون
-// محدوده‌ی عمودیِ زیرنویس می‌افتاد (هر دو نزدیکِ لبه‌ی پایین، وسط‌چین)
-// — دقیقاً همون چیزی که تو نقدِ Gemini به‌عنوانِ «آواتار زیرنویس رو
-// پوشونده» گزارش شد. حالا گوشه‌ی بالا-راست، کوچیک‌تر — کاملاً جدا از
-// زیرنویس (که پایینه) صرف‌نظر از این‌که زیرنویس چند خط wrap بشه.
+// موقعیت/اندازه‌ی اورلیِ مایا.
+// تاریخچه: ۲۰۲۶-۰۸-۲۲ پایین‌وسط بود و زیرنویس رو می‌پوشوند → رفت بالا-راست.
+// ۲۰۲۶-۱۲-۲۱ — بالا-راستِ Shorts زیرِ آیکون‌هایِ جستجو/منوی یوتیوبه، پس طبقِ
+// درخواست رفت پایین-چپ، *بالایِ زیرنویس* (پایینِ Short هم زیرِ نامِ کانال/دکمه‌هاست).
+// فاصله از پایین = حاشیه‌یِ زیرنویس + تخمینِ ارتفاعِ ۲ خط + یک فاصله.
+// اندازه: همه‌ی چهار حالتِ هر پوز (و همه‌ی پوزها) روی «یک بومِ ثابت» (ارتفاعِ ثابت،
+// عرضِ ثابت، شفاف) نرمال می‌شن؛ پس بینِ سگمنت‌ها/کراس‌فید/باز-بسته‌شدنِ دهن
+// نه اندازه‌ی مایا عوض می‌شه نه جاش (قبلاً هر عکس جدا «fit» می‌شد و عکسِ پایه با
+// بقیه هم‌اندازه نبود).
 const MAYA_SCALE_RATIO = 0.22;
 const MAYA_MARGIN_RATIO = 0.035;
-function mayaOverlayExpr(videoW, videoH) {
+const MAYA_CANVAS_ASPECT = 1.5; // عرضِ بوم = ۱.۵ × ارتفاع؛ عکس‌هایِ پهن‌تر کوچک می‌شن تا جا بشن
+export function mayaGeometry(videoW, videoH, env = process.env) {
+  const portrait = videoH > videoW;
+  const even = (v) => Math.round(v / 2) * 2;
+  const canvasH = even(Math.min(videoW, videoH) * MAYA_SCALE_RATIO);
+  const canvasW = even(canvasH * MAYA_CANVAS_ASPECT);
   const marginX = Math.round(videoW * MAYA_MARGIN_RATIO);
-  const marginY = Math.round(videoH * MAYA_MARGIN_RATIO);
-  return `W-w-${marginX}:${marginY}`;
+  const envPct = Number(env.CAPTION_MARGIN_PCT);
+  const capMargin = Number.isFinite(envPct) && envPct >= 2 && envPct <= 40 ? envPct / 100 : portrait ? 0.22 : 0.08;
+  const captionBlock = portrait ? 0.10 : 0.16; // ~۲ خطِ زیرنویس
+  const bottom = Math.round(videoH * (capMargin + captionBlock + 0.02));
+  return { canvasW, canvasH, marginX, bottom };
+}
+
+function mayaOverlayExpr(videoW, videoH) {
+  const g = mayaGeometry(videoW, videoH);
+  return `${g.marginX}:H-h-${g.bottom}`;
+}
+
+// عکس → بومِ ثابتِ شفاف؛ ارتفاعِ ثابت، چپ/پایین‌چین (کنارِ هم‌ترازِ ثابت)
+function mayaNormalize(inLabel, outLabel, videoW, videoH) {
+  const { canvasW, canvasH } = mayaGeometry(videoW, videoH);
+  return (
+    `[${inLabel}]format=rgba,scale=${canvasW}:${canvasH}:force_original_aspect_ratio=decrease,` +
+    `pad=${canvasW}:${canvasH}:0:oh-ih:color=black@0[${outLabel}]`
+  );
 }
 
 function buildMayaFilter(poseImgPath, videoW, videoH) {
-  const scale = Math.round(Math.min(videoW, videoH) * MAYA_SCALE_RATIO);
-  return `[1:v]scale=${scale}:${scale}:force_original_aspect_ratio=decrease[maya];[v1][maya]overlay=${mayaOverlayExpr(videoW, videoH)}[v2]`;
+  return `${mayaNormalize("1:v", "maya", videoW, videoH)};[v1][maya]overlay=${mayaOverlayExpr(videoW, videoH)}[v2]`;
 }
 
 // ---------- انیمیشنِ مایا (پلک‌زدن + باز/بسته‌شدنِ دهن) ----------
@@ -264,17 +295,14 @@ function mayaEnableExpr(ranges) {
 // قبل تأییدشده که وجود دارن. ffmpeg inputهاشون به ترتیب index ۱ تا ۴
 // اضافه می‌شن (۰ خودِ ویدیوی سگمنته).
 function buildMayaAnimationFilter(videoW, videoH, durationSec) {
-  const boxSize = Math.round(Math.min(videoW, videoH) * MAYA_SCALE_RATIO);
   const buckets = buildMayaAnimationBuckets(durationSec);
 
-  // فیکسِ همزمان — قبلاً scale=X:X (یه باکسِ کاملاً مربع) بود، ولی همه‌ی
-  // عکس‌های مایا مستطیلی‌ان (نه مربع)، پس تصویر کش میومد. حالا با
-  // force_original_aspect_ratio=decrease نسبتِ ابعادِ اصلی حفظ می‌شه.
+  // هر ۴ حالت روی همان بومِ ثابت نرمال می‌شن (mayaNormalize) → اندازه/جا یکسان
   let filter =
-    `[1:v]scale=${boxSize}:${boxSize}:force_original_aspect_ratio=decrease[m_base];` +
-    `[2:v]scale=${boxSize}:${boxSize}:force_original_aspect_ratio=decrease[m_blink];` +
-    `[3:v]scale=${boxSize}:${boxSize}:force_original_aspect_ratio=decrease[m_talk];` +
-    `[4:v]scale=${boxSize}:${boxSize}:force_original_aspect_ratio=decrease[m_talkblink];`;
+    mayaNormalize("1:v", "m_base", videoW, videoH) + ";" +
+    mayaNormalize("2:v", "m_blink", videoW, videoH) + ";" +
+    mayaNormalize("3:v", "m_talk", videoW, videoH) + ";" +
+    mayaNormalize("4:v", "m_talkblink", videoW, videoH) + ";";
 
   const stages = [
     ["m_base", buckets.base],
@@ -408,7 +436,7 @@ async function renderVideo({
           asset.loop || dur > asset.durationSec
             ? `,loop=loop=-1:size=${Math.ceil(fps * (asset.durationSec || dur))},setpts=N/${fps}/TB`
             : "";
-        baseFilter = buildScaleFilter(width, height, loopExtra);
+        baseFilter = buildScaleFilter(width, height, loopExtra, { cover: true });
       } else {
         // عکس: قبلاً یک فریمِ کاملاً ثابت بود؛ حالا زومِ آرومِ Ken Burns
         const imgPath = path.join(tmpDir, `img_${i}.png`);
@@ -716,6 +744,26 @@ async function renderVideo({
       if (!wantNormalize) throw err;
       console.error("render: loudnorm شکست خورد، بدونِ نرمال‌سازی دوباره تلاش می‌شه:", err.message);
       await runFfmpeg(buildArgs(false));
+    }
+
+    // بررسیِ فایلِ نهایی: لاگِ بلندی + اصلاحِ گین اگه از هدف دور بود. هر خطایی اینجا
+    // نباید رندرِ سالم رو خراب کنه.
+    if (wantNormalize) {
+      try {
+        const stats = parseLoudnormStats(
+          await runFfmpegStderr(["-i", outputPath, "-vn", "-af", buildLoudnormFilter({ target: targetLufs, print: true }), "-f", "null", "-"])
+        );
+        console.log(`render: بلندیِ نهایی ${stats ? stats.I : "نامشخص"} LUFS (هدف ${targetLufs})`);
+        const fix = stats && buildCorrectionFilter({ measuredI: stats.I, target: targetLufs });
+        if (fix) {
+          const fixedPath = `${outputPath}.gain.mp4`;
+          await runFfmpeg(["-y", "-i", outputPath, "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-af", fix, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", fixedPath]);
+          await fsp.rename(fixedPath, outputPath);
+          console.log("render: گینِ اصلاحی اعمال شد:", fix);
+        }
+      } catch (err) {
+        console.warn("render: بررسی/اصلاحِ بلندی شکست خورد (نادیده):", err.message.slice(0, 200));
+      }
     }
 
     // محاسبه مدت زمان نهایی — probeDurationSec همین پایین‌تر تو همین

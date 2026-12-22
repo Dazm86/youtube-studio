@@ -36,3 +36,11 @@ test("resolveCategoryId: پیش‌فرض ۲۷، env معتبر برنده، نا
 });
 
 console.log(`\n${passed} تست موفق`);
+
+test("sanitizeQueries: سیگار/غم/بوسه حذف می‌شن (محتوایِ آرام‌بخش)", () => {
+  const out = sanitizeQueries(["man smoking cigarette closeup", "sad woman dark room", "couple kissing silhouette beach"]);
+  assert.equal(out[0], "man closeup");
+  assert.equal(out[1], "woman room");
+  assert.ok(!/kiss|couple|silhouette/.test(out[2]));
+});
+console.log("sanitizeQueries (safety): موفق");

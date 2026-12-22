@@ -1,3 +1,4 @@
+import { computeSegmentStarts, rangesFromStarts } from "./segmentBoundaries.js";
 export function splitSentences(text) {
   return (text.match(/[^.!?]+[.!?]*/g) || [text])
     .map((s) => s.trim())
@@ -49,11 +50,21 @@ export function distributeDurations(script, imageCount, totalDuration) {
   // کلمه‌به‌کلمه تضمین می‌کنه (تا وقتی کلِ اسکریپت حداقل imageCount کلمه
   // داشته باشه، که همیشه همینه) هر بخش متنِ خاصِ خودش رو بگیره، پس هر
   // بخش جستجوی رسانه‌ی مجزا و مرتبط با همون تکه از اسکریپت داره.
-  for (let w = 0; w < words.length; w++) {
-    let bucketIndex = Math.floor((w / totalWords) * imageCount);
-    if (bucketIndex >= imageCount) bucketIndex = imageCount - 1;
-    buckets[bucketIndex] += 1;
-    bucketText[bucketIndex] += (bucketText[bucketIndex] ? " " : "") + words[w];
+  // مرزِ بخش‌ها: هم‌اندازه، ولی تا ±۳ کلمه به نقطه‌گذاری نزدیک و دور از کلمه‌ی معلق
+  const starts = computeSegmentStarts(words, imageCount);
+  if (starts.some((f) => f === -1)) {
+    // کلمه کمتر از بخش: همون نگاشتِ ساده‌ی قبلی
+    for (let w = 0; w < words.length; w++) {
+      let bucketIndex = Math.floor((w / totalWords) * imageCount);
+      if (bucketIndex >= imageCount) bucketIndex = imageCount - 1;
+      buckets[bucketIndex] += 1;
+      bucketText[bucketIndex] += (bucketText[bucketIndex] ? " " : "") + words[w];
+    }
+  } else {
+    rangesFromStarts(starts, words.length).forEach(([a, z], b) => {
+      buckets[b] = z - a + 1;
+      bucketText[b] = words.slice(a, z + 1).join(" ");
+    });
   }
 
   const minShare = 0.4 / imageCount;

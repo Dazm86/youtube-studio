@@ -76,7 +76,9 @@ export function resolveEnhanceFlags(env = process.env) {
  * موجوده) — عمداً ملایم تا هیچ تصویری خراب نشه.
  */
 export function buildGradeFilter() {
-  return "eq=contrast=1.05:saturation=0.93:gamma=0.98";
+  // ۲۰۲۶-۱۲-۲۱ — curves: نرم‌کردنِ نورهایِ خیلی روشن (سفیدِ ۱۰۰٪ → ۸۸٪) تا فلشِ سفیدِ
+  // ناگهانی (کفِ موج، ثانیه‌ی ۲۸ یک ویدیوی واقعی) چشم رو نزنه. تا ۶۰٪ روشنایی دست‌نخورده.
+  return "eq=contrast=1.05:saturation=0.93:gamma=0.98,curves=all='0/0 0.6/0.6 1/0.88'";
 }
 
 // مسیری که بدونِ escape تو filtergraph امنه (لینوکس: tmpdir/cwd معمولی)

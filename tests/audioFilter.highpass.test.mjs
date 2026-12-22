@@ -49,3 +49,11 @@ assert.equal(parseLoudnormStats("no json here"), null);
 assert.equal(parseLoudnormStats('{"input_i":"-inf","input_tp":"-inf","input_lra":"0","input_thresh":"-70","target_offset":"inf"}'), null);
 assert.equal(parseLoudnormStats("{ broken"), null);
 console.log("audioFilter.loudnorm2pass: همه‌ی چک‌ها موفق");
+
+import { buildCorrectionFilter } from "../src/lib/rendering/audioFilter.js";
+assert.equal(buildCorrectionFilter({ measuredI: -14.8, target: -14 }), null); // در محدوده
+assert.equal(buildCorrectionFilter({ measuredI: NaN }), null);
+assert.equal(buildCorrectionFilter({ measuredI: -90 }), null);
+assert.equal(buildCorrectionFilter({ measuredI: -21.3, target: -14 }), "volume=7.30dB,alimiter=limit=0.84:level=false,aresample=44100");
+assert.match(buildCorrectionFilter({ measuredI: -40, target: -14 }), /^volume=15\.00dB/);
+console.log("audioFilter.correction: موفق");

@@ -14,6 +14,10 @@ const RISKY_QUERY_WORDS = new Set([
   "money", "cash", "dollar", "dollars", "currency", "bills", "banknote", "banknotes", "coins",
   "calendar", "calendars", "year", "years", "date", "dates", "newyear", "logo", "brand", "trophy",
   "cheese", "jar", "car", "dashboard", "casino", "gambling",
+  // ۲۰۲۶-۱۲-۲۱ — ویدیوی دوم: مردی با چیزی تو دهنش (شبیه سیگار)، زنِ غمگین در تاریکی،
+  // بوسه‌ی عاشقانه — برایِ محتوایِ آرام‌بخش نامناسب
+  "smoke", "smoking", "cigarette", "cigar", "vape", "kiss", "kissing", "couple", "romantic",
+  "cry", "crying", "tears", "sad", "sadness", "depressed", "lonely", "silhouette", "dark",
 ]);
 
 /**

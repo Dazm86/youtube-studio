@@ -68,6 +68,19 @@ export function buildLoudnormFilter({ target = DEFAULT_TARGET_LUFS, measured = n
   return f;
 }
 
+// ۲۰۲۶-۱۲-۲۱ — تورِ ایمنی: ویدیوی واقعی حتی با loudnorm ‎-21.3 LUFS‎ دراومد (علتش از
+// بیرون معلوم نشد). پس بعد از رندر، فایلِ نهایی اندازه گرفته می‌شه و اگه بیش از
+// tolerance از هدف دور بود، یک گذرِ سریعِ فقط‌صدا با گینِ ثابت + limiter اصلاحش می‌کنه.
+// null = نیازی به اصلاح نیست / اندازه‌ی نامعتبر. گین به ±۱۵dB محدوده.
+export function buildCorrectionFilter({ measuredI, target = DEFAULT_TARGET_LUFS, tolerance = 1.5 } = {}) {
+  if (!Number.isFinite(measuredI) || measuredI < -60) return null;
+  const delta = target - measuredI;
+  if (Math.abs(delta) <= tolerance) return null;
+  const gain = Math.max(-15, Math.min(15, delta));
+  // limit=0.84 ≈ ‎-1.5dBFS؛ level=false تا alimiter خودش دوباره نرمال نکنه
+  return `volume=${gain.toFixed(2)}dB,alimiter=limit=0.84:level=false,aresample=44100`;
+}
+
 export function buildFinalAudioFilter({
   loudnorm = null, // رشته‌ی کاملِ فیلتر (بدونِ aresample) — پیش‌فرض: همون تک‌گذره‌ی ‎-16‎ِ قبلی
   hasBgm = false,

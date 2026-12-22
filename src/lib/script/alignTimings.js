@@ -8,6 +8,7 @@
 // باعث می‌شد زیرنویس چند ثانیه از صدا جدا بیفته. Kokoro جمله‌به‌جمله صدا
 // می‌سازه، پس طولِ واقعیِ هر جمله رو داریم؛ فقط داخلِ جمله حدس می‌زنیم.
 
+import { computeSegmentStarts, rangesFromStarts } from "./segmentBoundaries.js";
 export function tokenize(text) {
   return String(text || "").split(/\s+/).filter(Boolean);
 }
@@ -78,15 +79,12 @@ export function distributeDurationsFromWordTimes(scriptWords, wordTimes, imageCo
   const n = scriptWords.length;
   if (n === 0 || wordTimes.length !== n || !(imageCount >= 1) || !(totalDuration > 0)) return null;
 
-  const first = new Array(imageCount).fill(-1);
-  const last = new Array(imageCount).fill(-1);
-  for (let w = 0; w < n; w++) {
-    let b = Math.floor((w / n) * imageCount);
-    if (b >= imageCount) b = imageCount - 1;
-    if (first[b] === -1) first[b] = w;
-    last[b] = w;
-  }
-  if (first.some((f) => f === -1)) return null; // بخشِ خالی (کلمه کمتر از بخش) — همون تخمینِ قبلی
+  // مرزها: هم‌اندازه، ولی تا ±۳ کلمه به نقطه‌گذاری نزدیک و دور از کلمه‌ی معلق (segmentBoundaries.js)
+  const starts = computeSegmentStarts(scriptWords, imageCount);
+  if (starts.some((f) => f === -1)) return null; // بخشِ خالی (کلمه کمتر از بخش) — همون تخمینِ قبلی
+  const segRanges = rangesFromStarts(starts, n);
+  const first = segRanges.map((r) => r[0]);
+  const last = segRanges.map((r) => r[1]);
 
   const durations = [];
   const captions = [];

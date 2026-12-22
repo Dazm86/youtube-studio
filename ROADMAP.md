@@ -449,6 +449,26 @@ git push
 
 Newest first. Add new entries above the top one — date, what, why, files.
 
+### 2026-12-22 — Second Short review: Maya to bottom-left at a fixed size, full-frame clips, cleaner caption breaks, softer highlights, loudness safety pass, calmer footage
+Request: "put Maya bottom-left, make sure she is the same size across image transitions, and do the 5 fixes" (from a half-second frame review).
+- **Maya** (`rendering/index.js`): moved from top-right (under Shorts' search/menu icons) to **bottom-left, above the captions**
+  (`mayaGeometry`: canvas height 22 % of the short side; bottom = caption margin + ~2 caption lines). Every state/pose is normalised onto the
+  same transparent canvas (`mayaNormalize`), so height and position no longer depend on each PNG's own size. Checked with real ffmpeg using four
+  synthetic PNGs of different sizes: all 158 px high, same bottom/left. Not checked with the real Maya PNGs (they are not in the src zip).
+  An image with aspect > 1.5 would be shrunk to fit the canvas.
+- **Black side bars** (~22 px): video clips were fitted `contain`+pad; they are now `cover`+crop (cover frame unchanged).
+- **Captions ending on a dangling word** ("…Here's the" / "What's"): new pure `script/segmentBoundaries.js` moves each segment boundary by up to
+  ±3 words to land after punctuation and avoid function words; used by both `distributeDurations` and `distributeDurationsFromWordTimes`.
+- **White flash**: grade now adds `curves=all='0/0 0.6/0.6 1/0.88'` (highlight roll-off; dims highlights rather than rejecting clips).
+- **Loudness** (second real Short still measured -21.3 LUFS; root cause not identified — no worker log): after the render the final file is measured
+  and, if off target by > 1.5 LU, an audio-only `volume`+`alimiter` pass corrects it (`buildCorrectionFilter`). Applied to that video's audio
+  it gave -14.3 LUFS / -1.1 dBTP. The log now prints `render: بلندیِ نهایی … LUFS`.
+- **Footage**: prompt and `sanitizeQueries` now exclude smoking, crying/sadness, darkness, kissing/couples; breathing lines get breeze/tea-steam/
+  meditation queries.
+Not verified: a full render on the worker; whether stock providers return good clips for the new queries.
+Files (new): `script/segmentBoundaries.js`. Files (modified): `rendering/index.js`, `rendering/audioFilter.js`, `rendering/videoQuality.js`,
+`script/timing.js`, `script/alignTimings.js`, `script/queryClean.js`, `script/visualKeywords.js`, tests.
+
 ### 2026-12-21 (b) — From a real Short review: Shorts-safe captions, two-pass loudness (-14 LUFS), YouTube category, better footage queries
 Request: "add all" after reviewing a real 41 s Short (frames + audio measured with ffmpeg). Findings → fixes:
 - **Captions sat at ~86 % of the frame height** — the bottom ~20 % of a Short is covered by YouTube's title/channel/buttons.
