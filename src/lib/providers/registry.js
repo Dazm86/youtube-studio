@@ -191,6 +191,46 @@ async function pexelsClips({ apiKey, text, keyword, count, orientation }) {
   return { query, clips };
 }
 
+// Pixabay — پشتیبانِ رایگانِ Pexels. کلید تو آدرس می‌ره، پس آدرس هیچ‌وقت لاگ نمی‌شه.
+async function pixabaySearch(path, apiKey, params) {
+  const qs = new URLSearchParams({ key: apiKey, safesearch: "true", ...params });
+  const res = await fetch(`https://pixabay.com/${path}?${qs}`);
+  const body = await res.text();
+  if (!res.ok) throw new Error(`Pixabay HTTP ${res.status}: ${body.slice(0, 120)}`);
+  return JSON.parse(body).hits || [];
+}
+
+async function pixabayImages({ apiKey, text, keyword, count, orientation }) {
+  const n = Math.min(Math.max(parseInt(count) || 6, 1), 40);
+  const { query, safeOrientation } = resolveQueryAndOrientation({ text, keyword, orientation });
+  const hits = await pixabaySearch("api/", apiKey, {
+    q: query.slice(0, 100),
+    image_type: "photo",
+    orientation: safeOrientation === "portrait" ? "vertical" : "horizontal",
+    per_page: String(Math.max(n, 3)),
+  });
+  const images = hits.slice(0, n).map((h) => ({ path: h.largeImageURL }));
+  if (images.length === 0) throw new Error("عکسی برای این موضوع پیدا نشد");
+  return { query, images };
+}
+
+async function pixabayClips({ apiKey, text, keyword, count, orientation }) {
+  const n = Math.min(Math.max(parseInt(count) || 6, 1), 30);
+  const { query, safeOrientation } = resolveQueryAndOrientation({ text, keyword, orientation });
+  const hits = await pixabaySearch("api/videos/", apiKey, {
+    q: query.slice(0, 100),
+    per_page: String(Math.min(Math.max(n * 3, 3), 90)),
+  });
+  // API ویدیو فیلترِ جهت نداره؛ خودمون اولویت می‌دیم به جهتِ درست
+  const all = hits
+    .map((h) => ({ file: h.videos?.medium?.url ? h.videos.medium : h.videos?.large, durationSec: h.duration }))
+    .filter((c) => c.file?.url);
+  const fits = all.filter((c) => (c.file.height > c.file.width) === (safeOrientation === "portrait"));
+  const clips = (fits.length ? fits : all).slice(0, n).map((c) => ({ path: c.file.url, durationSec: c.durationSec }));
+  if (clips.length === 0) throw new Error("کلیپی برای این موضوع پیدا نشد");
+  return { query, clips };
+}
+
 // تولید عکس با OpenAI (gpt-image-1) — همیشه base64 برمی‌گردونه، هیچ‌وقت URL.
 // هر تماس تا ۱۰ تا عکس می‌ده (سقف خودِ API)؛ برای count بیشتر چند تماس
 // پشت‌سرهم می‌زنیم، با یک سقف منطقی که هزینه/زمان از کنترل خارج نشه.
@@ -391,6 +431,13 @@ async function probePexels(apiKey) {
   return res.ok;
 }
 
+async function probePixabay(apiKey) {
+  // فقط کلیدی که شکلِ کلیدِ Pixabay داره فرستاده می‌شه، تا کلیدِ سرویسِ دیگه تو آدرس نره
+  if (!/^\d+-[0-9a-f]+$/i.test(apiKey)) return false;
+  const res = await fetch(`https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}&q=test&per_page=3`);
+  return res.ok;
+}
+
 // ===================== دفترچه‌ی اصلی =====================
 
 export const REGISTRY = {
@@ -429,6 +476,12 @@ export const REGISTRY = {
     capabilities: ["image", "video"],
     detect: probePexels,
     adapters: { image: pexelsImages, video: pexelsClips },
+  },
+  pixabay: {
+    label: "Pixabay",
+    capabilities: ["image", "video"],
+    detect: probePixabay,
+    adapters: { image: pixabayImages, video: pixabayClips },
   },
   "msedge-tts": {
     label: "msedge-tts (رایگان، بدون کلید)",

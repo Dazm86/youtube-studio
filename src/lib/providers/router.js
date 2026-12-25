@@ -26,6 +26,7 @@ import { decrypt } from "./crypto.js";
 const ENV_FALLBACK_KEY = {
   groq: () => process.env.GROQ_API_KEY || null,
   pexels: () => process.env.PEXELS_API_KEY || null,
+  pixabay: () => process.env.PIXABAY_API_KEY || null,
 };
 
 export function resolveApiKey(providerRow) {

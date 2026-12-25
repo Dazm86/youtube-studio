@@ -448,6 +448,21 @@ git push
 
 Newest first. Add new entries above the top one — date, what, why, files.
 
+### 2026-12-25 — Media search page (`/media`) and Pixabay provider
+
+- **What:** the user's standalone SmartSearch HTML tool, rebuilt inside the app: server-side search over
+  Pexels, Pixabay and Wikimedia Commons (PD / CC0 / CC BY only), Persian queries translated by the
+  configured text provider, orientation/duration filters, and a "copy credits" button for descriptions.
+  Keys stay on the server. NASA, Internet Archive, GBIF and browser-side AI keys were not carried over.
+- **Pixabay** is also a normal image/video provider, so the render pipeline can fall back to it when
+  Pexels fails. Add the key on `/providers` (stored in the DB, so the worker sees it too), or set
+  `PIXABAY_API_KEY` in env.
+- **Not verified:** no live API calls or Next build were possible (no network / node_modules).
+- **Files:** `src/lib/media/search.js`, `src/app/api/media-search/route.js`, `src/app/media/page.js`,
+  `src/components/media/MediaSearch.js`, `src/components/layout/NavBar.js`,
+  `src/lib/providers/registry.js`, `src/lib/providers/router.js`, `src/lib/db/index.js`,
+  `tests/mediaSearch.test.mjs`.
+
 ### 2026-12-22 (b) — Google Trends fallback through Apify, with cache and a hard budget
 Request: the direct Google Trends calls fail on Render's IP; use the user's Apify token (free $5/month; actor listed "from $3 / 1,000 results").
 - New `trends/sources/apifyTrends.js` (dependency-free): used **only when the direct call yields nothing** — seeds' related/rising queries

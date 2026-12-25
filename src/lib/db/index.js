@@ -244,6 +244,13 @@ async function ensureBuiltInProviders() {
   );
   await getPool().query(
     `INSERT INTO providers (name, service, api_key, capabilities, built_in)
+     SELECT 'Pixabay (از env)', 'pixabay', NULL, ARRAY['image','video'], true
+     WHERE $1::text IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM providers WHERE service = 'pixabay' AND built_in = true)`,
+    [process.env.PIXABAY_API_KEY || null]
+  );
+  await getPool().query(
+    `INSERT INTO providers (name, service, api_key, capabilities, built_in)
      SELECT 'msedge-tts (رایگان، بدون کلید)', 'msedge-tts', NULL, ARRAY['audio'], true
      WHERE NOT EXISTS (SELECT 1 FROM providers WHERE service = 'msedge-tts' AND built_in = true)`
   );
