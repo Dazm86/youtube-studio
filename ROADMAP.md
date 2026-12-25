@@ -448,6 +448,20 @@ git push
 
 Newest first. Add new entries above the top one — date, what, why, files.
 
+### 2026-12-25 (b) — Agents page (`/agents`) with its own AI
+
+- **What:** four built-in agents (ideas, script writer, channel analyst, technical) plus user-defined ones,
+  chat history in Postgres (`agents`, `agent_messages`), per-agent tool access, and a manual "send to another
+  agent" picker. Tools are read-only; `propose_idea` only proposes, the user's button saves via `/api/ideas`.
+- **Separate AI:** uses only `AGENTS_API_KEY` (default: Gemini OpenAI-compatible endpoint,
+  `gemini-3.5-flash-lite`; override with `AGENTS_BASE_URL`, `AGENTS_MODEL`). It never falls back to the video
+  pipeline's providers. Gemini's free tier may use content to improve Google's products.
+- The older assistant box on `/activity` still uses Groq.
+- **Not verified:** no live model call or Next build (no network / node_modules).
+- **Files:** `src/lib/agents/{catalog,llm,tools,db}.js`, `src/app/api/agents/route.js`,
+  `src/app/api/agents/[id]/route.js`, `src/app/agents/page.js`, `src/components/agents/Agents.js`,
+  `src/components/layout/NavBar.js`, `tests/agents.test.mjs`.
+
 ### 2026-12-25 — Media search page (`/media`) and Pixabay provider
 
 - **What:** the user's standalone SmartSearch HTML tool, rebuilt inside the app: server-side search over

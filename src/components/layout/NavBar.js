@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   { href: "/short", label: "ویدیوی شورت" },
   { href: "/ai-studio", label: "🎨 AI Studio" },
   { href: "/trends", label: "📈 یافتن ترند" },
+  { href: "/agents", label: "🧠 ایجنت‌ها" },
   { href: "/media", label: "🔎 جستجوی رسانه" },
   { href: "/ideas", label: "💡 ایده‌های من" },
   { href: "/activity", label: "📋 گزارش فعالیت" },
