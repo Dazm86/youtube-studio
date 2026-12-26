@@ -1,5 +1,6 @@
 import GoogleProviderModule from "next-auth/providers/google";
 import { saveRefreshToken } from "../db/index.js";
+import { isAllowedEmail, isChannelOwner } from "./allowlist.js";
 
 // ۲۰۲۶-۰۸-۱۹ — این پکیج CommonJSه (exports.default = Google). زیرِ
 // باندلرِ Next.js (که تا الان همیشه این فایل رو ازش لود می‌کردیم)،
@@ -59,6 +60,10 @@ export const authOptions = {
     }),
   ],
   callbacks: {
+    // قبل از jwt اجرا می‌شه، پس توکنِ حسابِ غیرمجاز هیچ‌وقت تو DB ذخیره نمی‌شه
+    async signIn({ user, profile }) {
+      return isAllowedEmail(user?.email) && profile?.email_verified !== false;
+    },
     async jwt({ token, account }) {
       if (account) {
         token.accessToken = account.access_token;
@@ -77,9 +82,11 @@ export const authOptions = {
         // کوکیِ رمزنگاری‌شده‌ی NextAuth) — چون پایپ‌لاینِ زمان‌بندی‌شده
         // (بدون نشست مرورگرِ فعال) باید بتونه هر وقت خواست توکن تازه
         // بگیره. خطای اینجا نباید جلوی ورود کاربر رو بگیره.
-        saveRefreshToken(account.refresh_token).catch((err) =>
-          console.error("saveRefreshToken failed:", err.message)
-        );
+        if (isChannelOwner(token.email) && account.refresh_token) {
+          saveRefreshToken(account.refresh_token).catch((err) =>
+            console.error("saveRefreshToken failed:", err.message)
+          );
+        }
         return token;
       }
 
@@ -90,6 +97,8 @@ export const authOptions = {
       return refreshAccessToken(token);
     },
     async session({ session, token }) {
+      // نشست‌هایِ قدیمیِ حساب‌هایِ غیرمجاز هم بی‌اثر می‌شن (getServerSession → null)
+      if (!isAllowedEmail(token.email)) return {};
       // ۲۰۲۶-۰۹-۲۲ — accessToken دیگه اینجا نمی‌ره: این callback همون
       // شکلی رو که به کلاینت (مرورگر) می‌ره پر می‌کنه، نه فقط سرور —
       // یعنی گذاشتنِ accessToken اینجا یعنی توکنِ زنده‌ی یوتیوب از طریقِ

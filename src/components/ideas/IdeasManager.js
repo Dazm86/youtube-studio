@@ -12,6 +12,7 @@ const FORMAT_BADGE = { both: "لانگ/شورت", long: "لانگ", short: "شو
 
 const TABS = [
   { key: "queue", label: "در صف" },
+  { key: "proposed", label: "منتظر تأیید" },
   { key: "used", label: "ساخته شده" },
   { key: "skipped", label: "کنار گذاشته" },
 ];
@@ -157,6 +158,7 @@ export default function IdeasManager() {
           >
             {t.label}
             {t.key === "queue" ? ` (${queueCount})` : ""}
+            {t.key === "proposed" ? ` (${ideas.filter((i) => i.status === "proposed").length})` : ""}
           </button>
         ))}
       </div>
@@ -193,6 +195,11 @@ export default function IdeasManager() {
                 {i.status === "pending" && (
                   <button className="btn-ghost text-xs" onClick={() => setStatus(i.id, "skipped")}>
                     کنار بگذار
+                  </button>
+                )}
+                {i.status === "proposed" && (
+                  <button className="btn-secondary text-xs" onClick={() => setStatus(i.id, "pending")}>
+                    ✓ تأیید و افزودن به صف
                   </button>
                 )}
                 {i.status === "skipped" && (

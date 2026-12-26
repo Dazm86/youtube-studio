@@ -1,5 +1,6 @@
 import { TOOLS, TOOL_EXECUTORS } from "../assistant/tools.js";
-import { listIdeas } from "../ideas/db.js";
+import { listIdeas, addProposedIdea } from "../ideas/db.js";
+import { EXTRA_TOOLS, EXTRA_EXECUTORS } from "./external.js";
 
 const IDEA_TOOLS = [
   {
@@ -10,7 +11,7 @@ const IDEA_TOOLS = [
     type: "function",
     function: {
       name: "propose_idea",
-      description: "یک ایده برایِ صف پیشنهاد می‌ده (تا کاربر تأیید نکنه ثبت نمی‌شه)",
+      description: "ایده رو به صفِ «منتظر تأیید» می‌فرسته",
       parameters: {
         type: "object",
         properties: {
@@ -24,20 +25,23 @@ const IDEA_TOOLS = [
   },
 ];
 
-export const ALL_TOOLS = [...TOOLS, ...IDEA_TOOLS];
+export const ALL_TOOLS = [...TOOLS, ...IDEA_TOOLS, ...EXTRA_TOOLS];
 
 export const ALL_EXECUTORS = {
   ...TOOL_EXECUTORS,
+  ...EXTRA_EXECUTORS,
   list_ideas: async () => (await listIdeas({ status: "pending" })).slice(0, 30).map((i) => ({ idea: i.idea, format: i.format })),
   propose_idea: async ({ idea, notes, format } = {}, { proposals }) => {
     const text = String(idea || "").trim().slice(0, 300);
     if (text.length < 3) return { error: "ایده خیلی کوتاهه" };
     if (proposals.length >= 5) return { error: "حداکثر ۵ پیشنهاد در هر جواب" };
-    proposals.push({
+    const row = await addProposedIdea({
       idea: text,
       notes: String(notes || "").slice(0, 600),
       format: ["long", "short"].includes(format) ? format : "both",
     });
-    return { status: "منتظرِ تأییدِ کاربر" };
+    if (!row) return { status: "این ایده از قبل ثبت شده" };
+    proposals.push({ idea: row.idea });
+    return { status: "به صفِ تأیید رفت" };
   },
 };

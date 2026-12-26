@@ -5,7 +5,7 @@
 
 const DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
-const MAX_ROUNDS = 4;
+const MAX_ROUNDS = 6;
 
 export function agentsConfig(env = process.env) {
   return {

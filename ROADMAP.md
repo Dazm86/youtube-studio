@@ -448,6 +448,27 @@ git push
 
 Newest first. Add new entries above the top one — date, what, why, files.
 
+### 2026-12-26 — Agent team: group chat, web search, YouTube, code reading, approval queue
+
+- New agents `researcher` and `auditor`; group chat (up to 4 agents, one request per turn, never loops by itself).
+- New tools: `web_search` (Tavily, needs `TAVILY_API_KEY`), `get_youtube_channel` / `get_video_comments`
+  (stored channel token), `list_repo_files` / `read_repo_file` (`GITHUB_TOKEN`; env/key/credential files blocked).
+- `propose_idea` now writes `user_ideas.status='proposed'`; the owner approves on `/ideas`. Agents still cannot
+  upload, delete, or edit code. Code and channel data are sent to the agents' model (Gemini free tier may train on it).
+- Only `CHANNEL_OWNER_EMAIL` (default the main owner account) saves the upload refresh token.
+- **Next:** pre-upload video review (worker step).
+- **Not verified:** no live API calls or Next build.
+
+### 2026-12-25 (c) — Login restricted to an email allowlist
+
+- **Why:** any Google account could sign in, use every page, and overwrite the stored channel refresh token.
+- New `lib/auth/allowlist.js` (two owner emails; `ALLOWED_EMAILS` env replaces the list). Enforced in the
+  `signIn` callback, the `session` callback (old sessions) and `requestToken.js` (`getToken` paths).
+  `/api/trends` GET now requires a session.
+- Note: the last allowed account to sign in still becomes the stored upload account.
+- **Files:** `src/lib/auth/{allowlist,authOptions,requestToken}.js`, `src/app/api/trends/route.js`,
+  `tests/allowlist.test.mjs`.
+
 ### 2026-12-25 (b) — Agents page (`/agents`) with its own AI
 
 - **What:** four built-in agents (ideas, script writer, channel analyst, technical) plus user-defined ones,

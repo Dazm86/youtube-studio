@@ -68,6 +68,10 @@ export async function listMessages(agentId, limit = 60) {
   return rows.reverse();
 }
 
+export async function addMessage(agentId, role, content) {
+  await (await db()).query(`INSERT INTO agent_messages (agent_id, role, content) VALUES ($1, $2, $3)`, [agentId, role, content]);
+}
+
 export async function addExchange(agentId, userText, reply) {
   await (await db()).query(
     `INSERT INTO agent_messages (agent_id, role, content) VALUES ($1, 'user', $2), ($1, 'assistant', $3)`,

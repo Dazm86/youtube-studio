@@ -55,6 +55,23 @@ export async function addIdea(input) {
   return rows[0];
 }
 
+// پیشنهادِ ایجنت: با وضعیتِ proposed ثبت می‌شه و تا تأییدِ کاربر هیچ‌وقت
+// ساخته نمی‌شه (claimNextIdea فقط pending برمی‌داره).
+export async function addProposedIdea(input) {
+  const v = validateIdeaInput(input);
+  if (!v.ok) throw new Error(v.error);
+  await ensureIdeasSchema();
+  const dup = await getPool().query(`SELECT 1 FROM user_ideas WHERE lower(idea) = lower($1) LIMIT 1`, [v.value.idea]);
+  if (dup.rowCount) return null;
+  const count = await getPool().query(`SELECT count(*)::int AS n FROM user_ideas WHERE status = 'proposed'`);
+  if (count.rows[0].n >= 30) throw new Error("صفِ تأیید پره؛ اول پیشنهادهای قبلی رو بررسی کن");
+  const { rows } = await getPool().query(
+    `INSERT INTO user_ideas (idea, notes, format, status) VALUES ($1, $2, $3, 'proposed') RETURNING *`,
+    [v.value.idea, v.value.notes || null, v.value.format]
+  );
+  return rows[0];
+}
+
 export async function listIdeas({ status } = {}) {
   await ensureIdeasSchema();
   const params = [];

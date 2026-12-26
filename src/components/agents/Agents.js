@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useSession, signIn } from "next-auth/react";
-import { ACCESS } from "../../lib/agents/catalog";
+import { ACCESS, GROUP_ID, MAX_SPEAKERS } from "../../lib/agents/catalog";
 
 async function api(url, options) {
   const res = await fetch(url, options);
@@ -25,6 +25,8 @@ export default function Agents() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [form, setForm] = useState(null);
+  const [members, setMembers] = useState(["ideas", "researcher", "analyst"]);
+  const stop = useRef(false);
   const current = useRef(activeId);
   current.current = activeId;
   const bottom = useRef(null);
@@ -58,6 +60,41 @@ export default function Agents() {
   }
 
   const agent = agents.find((a) => a.id === activeId);
+  const isGroup = activeId === GROUP_ID;
+
+  // هر عضو به نوبت یک بار حرف می‌زنه؛ خودبه‌خود ادامه پیدا نمی‌کنه
+  async function groupRound() {
+    const text = input.trim();
+    if (busy || !members.length) return;
+    stop.current = false;
+    setBusy(true);
+    setError("");
+    setProposals([]);
+    let pending = text;
+    if (text) {
+      setInput("");
+      setMessages((m) => [...m, { role: "user", content: text }]);
+    }
+    try {
+      for (const speaker of members) {
+        if (stop.current) break;
+        const data = await post("/api/agents/group", { speaker, message: pending });
+        pending = "";
+        setMessages((m) => [...m, { role: "assistant", content: data.content }]);
+        setProposals((p) => [...p, ...(data.proposals || [])]);
+      }
+    } catch (e) {
+      // ممکنه پیام ذخیره شده باشه؛ تاریخچه‌ی سرور رو دوباره می‌گیریم
+      setError(e.message);
+      await api("/api/agents/group").then((d) => setMessages(d.messages)).catch(() => {});
+    }
+    setBusy(false);
+  }
+
+  const toggleMember = (id) =>
+    setMembers((list) =>
+      list.includes(id) ? list.filter((x) => x !== id) : list.length < MAX_SPEAKERS ? [...list, id] : list
+    );
 
   async function send() {
     const text = input.trim();
@@ -82,20 +119,6 @@ export default function Agents() {
       }
     }
     setBusy(false);
-  }
-
-  async function approve(index) {
-    const p = proposals[index];
-    if (p.saved || p.saving) return;
-    const mark = (patch) => setProposals((list) => list.map((x, i) => (i === index ? { ...x, ...patch } : x)));
-    mark({ saving: true });
-    try {
-      await post("/api/ideas", p);
-      mark({ saving: false, saved: true });
-    } catch (e) {
-      mark({ saving: false });
-      setError(e.message);
-    }
   }
 
   // متنِ جواب رو تو کادرِ ایجنتِ دیگه می‌ذاره؛ خودکار فرستاده نمی‌شه
@@ -139,6 +162,9 @@ export default function Agents() {
       <h1 className="text-xl font-bold mb-3">🧠 ایجنت‌ها</h1>
 
       <div className="flex flex-wrap gap-2 mb-3">
+        <button onClick={() => setActiveId(GROUP_ID)} disabled={busy} className={isGroup ? "btn-secondary" : "btn-ghost"}>
+          👥 گفتگوی گروهی
+        </button>
         {agents.map((a) => (
           <button key={a.id} onClick={() => setActiveId(a.id)} disabled={busy} className={a.id === activeId ? "btn-secondary" : "btn-ghost"}>
             {a.icon} {a.name}
@@ -165,6 +191,20 @@ export default function Agents() {
         </div>
       )}
 
+      {isGroup && (
+        <div className="card mb-3">
+          <p className="text-xs text-text-muted mb-2">اعضا (حداکثر {MAX_SPEAKERS}، به ترتیبِ انتخاب حرف می‌زنن):</p>
+          <div className="flex flex-wrap gap-3 text-xs">
+            {agents.map((a) => (
+              <label key={a.id} className="flex items-center gap-1">
+                <input type="checkbox" checked={members.includes(a.id)} disabled={busy} onChange={() => toggleMember(a.id)} />
+                {a.icon} {a.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="card">
         <div className="space-y-2 mb-3 overflow-y-auto" style={{ maxHeight: "55vh" }}>
           {messages.length === 0 && !busy && <p className="text-xs text-text-muted">سوالت رو بنویس.</p>}
@@ -185,23 +225,29 @@ export default function Agents() {
           <div ref={bottom} />
         </div>
 
-        {proposals.map((p, i) => (
-          <div key={i} className="flex items-center gap-2 mb-2">
-            <span className="text-sm flex-1 break-words" dir="auto">💡 {p.idea}</span>
-            <button className="btn-secondary shrink-0" disabled={p.saved || p.saving} onClick={() => approve(i)}>
-              {p.saved ? "✓ تو صف" : "افزودن به صف"}
-            </button>
-          </div>
-        ))}
+        {proposals.length > 0 && (
+          <p className="text-sm mb-2">
+            💡 {proposals.length} ایده به <a href="/ideas" className="underline">صفِ تأیید</a> رفت.
+          </p>
+        )}
 
         {error && <div className="text-xs text-danger mb-2">{error}</div>}
 
         <div className="flex gap-2">
           <textarea className="field-textarea flex-1" rows={2} dir="auto" value={input} maxLength={4000} onChange={(e) => setInput(e.target.value)} placeholder="پیام..." />
-          <button className="btn-primary shrink-0" onClick={send} disabled={busy || !input.trim() || !agent}>بفرست</button>
+          <button
+            className="btn-primary shrink-0"
+            onClick={isGroup ? groupRound : send}
+            disabled={busy || (isGroup ? !members.length || (!input.trim() && !messages.length) : !input.trim() || !agent)}
+          >
+            {isGroup && !input.trim() ? "دور بعدی" : "بفرست"}
+          </button>
         </div>
         <div className="flex gap-2 mt-2">
           <button className="btn-ghost" onClick={() => remove(false)} disabled={busy}>پاک کردن گفتگو</button>
+          {isGroup && busy && (
+            <button className="btn-ghost" onClick={() => (stop.current = true)}>توقف بعد از این نوبت</button>
+          )}
           {agent?.custom && (
             <button className="btn-danger-ghost" onClick={() => remove(true)} disabled={busy}>حذف ایجنت</button>
           )}

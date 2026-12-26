@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/authOptions";
 import { getAgent, listMessages, addExchange, clearMessages, deleteAgent } from "@/lib/agents/db";
-import { buildSystemPrompt, toolNamesFor, trimHistory } from "@/lib/agents/catalog";
+import { buildSystemPrompt, toolNamesFor, trimHistory, GROUP_ID } from "@/lib/agents/catalog";
 import { agentsConfig, runAgentLoop } from "@/lib/agents/llm";
 import { ALL_TOOLS, ALL_EXECUTORS } from "@/lib/agents/tools";
 
@@ -15,7 +15,7 @@ async function handle(params, fn) {
   }
   try {
     const { id } = await params;
-    const agent = await getAgent(id);
+    const agent = id === GROUP_ID ? null : await getAgent(id);
     if (!agent) return NextResponse.json({ error: "ایجنت پیدا نشد" }, { status: 404 });
     return NextResponse.json(await fn(agent));
   } catch (err) {
