@@ -9,10 +9,11 @@
 // نشه.
 import { getToken } from "next-auth/jwt";
 import { refreshAccessToken } from "./authOptions.js";
+import { isAllowedEmail } from "./allowlist.js";
 
 export async function getAccessTokenFromRequest(req) {
   const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
-  if (!token || !token.accessToken) return null;
+  if (!token || !token.accessToken || !isAllowedEmail(token.email)) return null;
   if (token.accessTokenExpires && Date.now() >= token.accessTokenExpires - 60 * 1000) {
     const refreshed = await refreshAccessToken(token);
     if (refreshed.error || !refreshed.accessToken) return null;
@@ -25,7 +26,7 @@ export async function getAccessTokenFromRequest(req) {
 // اطلاعاتِ نمایشی (نام/ایمیل) — بدونِ خودِ توکن.
 export async function getTokenIdentity(req) {
   const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
-  if (!token) return null;
+  if (!token || !isAllowedEmail(token.email)) return null;
   return {
     name: token.name || null,
     email: token.email || null,

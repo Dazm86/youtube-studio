@@ -47,6 +47,9 @@ jobs:
       ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
       STABILITY_API_KEY: ${{ secrets.STABILITY_API_KEY }}
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      # بررسیِ ویدیو قبل از آپلود (کلیدِ Gemini، همون کلیدِ ایجنت‌ها)
+      AGENTS_API_KEY: ${{ secrets.AGENTS_API_KEY }}
+      REVIEW_MODE: ${{ vars.REVIEW_MODE }}
       # ۲۰۲۶-۰۸-۲۰ — قبلاً اینجا GOOGLE_CLIENT_ID/SECRET بود که worker
       # مستقیم برای رفرشِ توکنِ گوگل استفاده می‌کرد؛ نگه‌داشتنِ یه کپیِ
       # دومِ این اعتبارنامه‌ها تو GitHub secrets چند دور خطای مختلف داد

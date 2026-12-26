@@ -23,6 +23,7 @@ import { generateCommunityPost } from "./community/index.js";
 import { assignVideoToCluster } from "./playlists/index.js";
 import { recordVideo, recordCommunityPost } from "./db/index.js";
 import { logEvent } from "./activityLog.js";
+import { reviewVideo } from "./review/videoReview.js";
 
 // Download media from URL to local buffer
 async function downloadMedia(url) {
@@ -389,6 +390,7 @@ async function runPipelineCore(
   // مشترک رو پر کنن — بدونِ نیاز به یک مکانیزمِ جدا. چک‌های قبلی
   // (audioDurationSec، کلیدواژه‌ی حساس، تامبنیل، زیرنویس) دست‌نخورده
   // پایین‌تر موندن، فقط جای تعریفِ آرایه عوض شد.
+  let review = null;
   const needsReviewReasons = [];
 
   if (!isShort && audioDurationSec < 480) {
@@ -734,6 +736,21 @@ async function runPipelineCore(
       console.error("quality check اجرا نشد (رد شد):", qErr.message);
     }
 
+    // ۲۰۲۶-۱۲-۲۶ — بررسیِ ویدیو با مدل قبل از آپلود. هر خطایی اینجا ویدیو
+    // رو خصوصی و منتظرِ تأیید نگه می‌داره، نه این‌که تولید رو از بین ببره.
+    const reviewStartedAt = Date.now();
+    emit({ status: "در حال بررسیِ ویدیو قبل از آپلود...", progress: 78 });
+    try {
+      const { default: ffmpegInstaller } = await import("@ffmpeg-installer/ffmpeg");
+      review = await reviewVideo({
+        videoPath: outputPath, durationSec, title, script, ffmpegPath: ffmpegInstaller.path,
+      });
+    } catch (reviewErr) {
+      console.error("video review failed:", reviewErr.message);
+      review = { hold: true, report: { error: reviewErr.message } };
+    }
+    runLog.stages.reviewMs = Date.now() - reviewStartedAt;
+
     emit({ status: "ویدیو رندر شد ✅", progress: 80 });
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -764,6 +781,9 @@ async function runPipelineCore(
     .map((t) => t.trim())
     .filter(Boolean);
 
+  const intendedPrivacy = runLog.flags.riskyContent ? "private" : privacyStatus || "private";
+  const held = !!review?.hold;
+
   const uploadRes = await youtube.videos.insert({
     part: ["snippet", "status"],
     requestBody: {
@@ -774,15 +794,37 @@ async function runPipelineCore(
         // مشخص کنه؛ محتوای این کانال (خودیاری/mindfulness) واضحاً
         // برای بزرگسالانه، پس صریح false ست می‌کنیم.
         selfDeclaredMadeForKids: false,
-        ...(publishAt
-          ? { privacyStatus: "private", publishAt: new Date(publishAt).toISOString() }
-          : { privacyStatus: runLog.flags.riskyContent ? "private" : privacyStatus || "private" }),
+        // منتظرِ تأیید: خصوصی و بدونِ زمان‌بندی (زمان تو video_reviews می‌مونه)
+        ...(held
+          ? { privacyStatus: "private" }
+          : publishAt
+            ? { privacyStatus: "private", publishAt: new Date(publishAt).toISOString() }
+            : { privacyStatus: intendedPrivacy }),
       },
     },
     media: { body: Readable.from(videoBuffer) },
   });
   const videoId = uploadRes.data.id;
   endStage("upload");
+  if (review) {
+    try {
+      const { saveReview } = await import("./review/db.js");
+      await saveReview({
+        videoId, title, status: held ? "pending" : "passed", report: review.report,
+        intendedPrivacy, publishAt,
+      });
+    } catch (saveErr) {
+      console.error("review save failed:", saveErr.message);
+    }
+    if (held) {
+      needsReviewReasons.push("منتظرِ تأیید در صفحه‌ی «بررسی ویدیوها»");
+      logEvent({
+        type: "video_held",
+        message: `ویدیوی «${title || videoId}» خصوصی آپلود شد و منتظرِ تأییده`,
+        metadata: { videoId },
+      });
+    }
+  }
   if (runLog.flags.riskyContent && !publishAt) {
     runLog.warnings.push(
       "چون کلیدواژه‌ی حساس/ادعای درمانی تو اسکریپت پیدا شد، privacyStatus صرفِ‌نظر از تنظیماتِ درخواستی روی خصوصی گذاشته شد — قبل از عمومی‌کردن یک بازبینیِ دستی لازمه."

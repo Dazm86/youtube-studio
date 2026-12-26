@@ -9,6 +9,7 @@ export const ACCESS = {
   ideas: { label: "صفِ ایده‌ها (فرستادن برای تأیید)", tools: ["list_ideas", "propose_idea"] },
   search: { label: "جستجوی وب", tools: ["web_search"] },
   youtube: { label: "کانال یوتیوب", tools: ["get_youtube_channel", "get_video_comments"] },
+  reviews: { label: "گزارشِ بررسیِ ویدیوها", tools: ["get_video_reviews"] },
   code: { label: "کدِ پروژه", tools: ["list_repo_files", "read_repo_file"] },
   logs: { label: "گزارشِ فعالیت", tools: ["get_activity_log"] },
   github: { label: "GitHub", tools: ["get_github_workflow_runs", "get_github_recent_commits"] },
@@ -38,6 +39,10 @@ export const BUILTIN_AGENTS = [
   {
     id: "auditor", name: "بازبین سایت", icon: "🧪", access: ["code", "logs", "github", "youtube", "videos"],
     instructions: "نیازها، کمبودها و ضعف‌های سایت و کانال رو پیدا کن. قبل از ادعا کد یا لاگ رو بخون، اسمِ فایل رو بگو، و به ترتیبِ اهمیت مرتب کن.",
+  },
+  {
+    id: "reviewer", name: "بازبین ویدیو", icon: "🎬", access: ["reviews", "youtube"],
+    instructions: "گزارشِ بررسیِ ویدیوها رو توضیح بده، مشکلاتِ تکراری رو پیدا کن و راهِ رفعشون رو بگو. خودت ویدیو رو نمی‌بینی؛ فقط از گزارش حرف بزن.",
   },
 ];
 

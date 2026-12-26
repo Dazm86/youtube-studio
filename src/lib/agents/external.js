@@ -2,6 +2,7 @@
 import { getRefreshToken } from "../db/index.js";
 import { refreshAccessToken } from "../auth/authOptions.js";
 import { isSafeRepoPath } from "./catalog.js";
+import { listReviews } from "../review/db.js";
 
 const fn = (name, description, properties = {}, required = []) => ({
   type: "function",
@@ -12,6 +13,7 @@ export const EXTRA_TOOLS = [
   fn("web_search", "جستجو در وب", { query: { type: "string" } }, ["query"]),
   fn("get_youtube_channel", "آمارِ کانال و آخرین ویدیوها (شامل خصوصی/زمان‌بندی‌شده)"),
   fn("get_video_comments", "کامنت‌های یک ویدیو", { videoId: { type: "string" } }, ["videoId"]),
+  fn("get_video_reviews", "گزارشِ بررسیِ آخرین ویدیوها"),
   fn("list_repo_files", "لیستِ فایل‌های کدِ پروژه", { folder: { type: "string" } }),
   fn(
     "read_repo_file",
@@ -92,6 +94,9 @@ export const EXTRA_EXECUTORS = {
       return { text: String(s.textOriginal || "").slice(0, 300), likes: s.likeCount };
     });
   },
+
+  get_video_reviews: async () =>
+    (await listReviews(10)).map((r) => ({ videoId: r.video_id, title: r.title, status: r.status, report: r.report })),
 
   list_repo_files: async ({ folder } = {}) => {
     const data = await github("/git/trees/HEAD?recursive=1");

@@ -448,6 +448,18 @@ git push
 
 Newest first. Add new entries above the top one — date, what, why, files.
 
+### 2026-12-26 (b) — AI video review before upload, with an approval page
+
+- After rendering, a small proxy (≤14 MB, 5 fps) goes to Gemini (`AGENTS_API_KEY`), which checks on-screen text,
+  captions, audio, picture and claims. `REVIEW_MODE`: `flagged` (default: hold on fail / high issue / review
+  error), `all` (hold everything), `off`. Held videos upload private without `publishAt`; `/reviews` approves,
+  publishes or rejects (nothing is deleted). New table `video_reviews`, `reviewer` agent.
+- Worker needs the GitHub **secret** `AGENTS_API_KEY` (optional repository variable `REVIEW_MODE`). Without the
+  key, `flagged` mode skips the review and uploads as before.
+- Also applies the two login-allowlist files that had not been committed (`requestToken.js`, `api/trends`).
+- The model samples about 1 frame per second, so very short glitches can be missed.
+- **Not verified:** no live Gemini / YouTube call or Next build.
+
 ### 2026-12-26 — Agent team: group chat, web search, YouTube, code reading, approval queue
 
 - New agents `researcher` and `auditor`; group chat (up to 4 agents, one request per turn, never loops by itself).
